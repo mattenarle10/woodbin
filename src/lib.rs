@@ -186,9 +186,12 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     settings.progress = plain && io::stderr().is_terminal() && !opts.quick;
     let opts = &settings;
     if interactive {
-        eprintln!(
-            "Inspecting {}…",
-            counted(repos.len(), "repository", "repositories")
+        ui::progress(
+            &format!(
+                "Inspecting {}…",
+                counted(repos.len(), "repository", "repositories")
+            ),
+            false,
         );
     }
     // lsof can be slower than an entire inventory. Do not emit or select
@@ -312,24 +315,9 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     if interactive {
         let chosen = match ui::pick(rows)? {
             ui::Choice::Cancel => return Ok(()),
-            ui::Choice::Undo(run) => return restore_review(run, false, true),
+            ui::Choice::Undo(run) => return restore_picked(run),
             ui::Choice::Review(items) => items,
         };
-        for r in &chosen {
-            say!("\n{:?}  {}", r.action, r.name);
-            if r.kind == Kind::Branch {
-                say!("  Repo   {}", r.repo.display());
-            } else if let Some(branch) = &r.branch {
-                say!("  Branch {branch}");
-            }
-            say!("  Tip    {}  (base {})", r.oid, r.base);
-            say!("  {}", ui::reason(r));
-        }
-        if chosen.iter().any(|i| i.action == Action::Unmerged) {
-            ensure!(chosen.len() == 1, "select one unmerged branch at a time");
-            confirm(&format!("delete {}", chosen[0].name))?;
-        }
-        confirm(&format!("apply {}", chosen.len()))?;
         let run = recovery::apply(&chosen, &roots, opts)?;
         say!(
             "Completed {}. Run wb undo to restore.\nID  {}",
@@ -395,15 +383,20 @@ fn execute() -> Result<()> {
             Ok(())
         }
         Cmd::Undo { run_id: None } => match ui::choose_run()? {
-            Some(run) => restore_review(run, false, true),
+            Some(run) => restore_picked(run),
             None => Ok(()),
         },
-        Cmd::Undo { run_id: Some(id) } => restore_review(Run::load(&id)?, false, false),
-        Cmd::Purge { run_id } => restore_review(Run::load(&run_id)?, true, false),
+        Cmd::Undo { run_id: Some(id) } => restore_review(Run::load(&id)?, false),
+        Cmd::Purge { run_id } => restore_review(Run::load(&run_id)?, true),
     }
 }
 
-fn restore_review(mut run: Run, purge: bool, picked: bool) -> Result<()> {
+fn restore_picked(mut run: Run) -> Result<()> {
+    recovery::recover(&mut run, false)?;
+    show(&run)
+}
+
+fn restore_review(mut run: Run, purge: bool) -> Result<()> {
     show(&run)?;
     if purge {
         ensure!(
@@ -415,12 +408,8 @@ fn restore_review(mut run: Run, purge: bool, picked: bool) -> Result<()> {
             "Permanent removal of eligible quarantined worktrees. Branch backups and archived registrations stay."
         );
     }
-    if picked {
-        confirm("undo")?;
-    } else {
-        let verb = if purge { "purge" } else { "undo" };
-        confirm(&format!("{verb} {}", run.id))?;
-    }
+    let verb = if purge { "purge" } else { "undo" };
+    confirm(&format!("{verb} {}", run.id))?;
     recovery::recover(&mut run, purge)?;
     show(&run)
 }

@@ -428,7 +428,9 @@ pub fn apply(items: &[Item], roots: &[PathBuf], opts: &Options) -> Result<Run> {
         } else if let Some(branches) = batches.remove(item.common.as_path()) {
             absent(&file)?;
             checkpoint("before-backup");
+            crate::ui::progress("Checking the branch backup…", false);
             backup(repo, &branches, &file)?;
+            crate::ui::progress("Branch backup verified", true);
             File::open(dir)?.sync_all()?;
             verified.insert(file.clone(), bundle_stamp(&file)?);
             checkpoint("after-backup");
@@ -465,6 +467,12 @@ pub fn apply(items: &[Item], roots: &[PathBuf], opts: &Options) -> Result<Run> {
         }
         checkpoint("after-apply");
         run.transition(i, State::Done)?;
+        let verb = match item.kind {
+            Kind::Branch => "Deleted local branch",
+            Kind::Worktree => "Moved",
+            Kind::Stale => "Archived",
+        };
+        crate::ui::progress(&format!("{verb}  {}", item.name), true);
     }
     Ok(run)
 }

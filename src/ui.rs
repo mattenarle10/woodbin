@@ -21,6 +21,46 @@ use std::{
 };
 
 const ACCENT: Color = Color::LightCyan;
+
+pub fn progress(message: &str, done: bool) {
+    if io::stderr().is_terminal() {
+        let mark = match (done, std::env::var_os("NO_COLOR").is_none()) {
+            (true, true) => "\x1b[92m✓\x1b[0m",
+            (false, true) => "\x1b[96m➤\x1b[0m",
+            (true, false) => "✓",
+            (false, false) => ">",
+        };
+        eprintln!("{mark} {message}");
+    }
+}
+
+fn banner(f: &mut Frame, area: Rect) -> Rect {
+    if area.height < 17 || area.width < 68 {
+        return area;
+    }
+    let [brand, rest] = Layout::vertical([Constraint::Length(4), Constraint::Fill(1)]).areas(area);
+    let [logo, info] =
+        Layout::horizontal([Constraint::Length(13), Constraint::Fill(1)]).areas(brand);
+    f.render_widget(
+        Paragraph::new("█   █  █▀▄\n█ █ █  █▀▄\n▀▄▀▄▀  ▀▀ ")
+            .fg(Color::LightGreen)
+            .bold(),
+        logo,
+    );
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![
+                "Woodbin  ".bold(),
+                concat!("v", env!("CARGO_PKG_VERSION")).fg(ACCENT),
+            ]),
+            Line::from("Git worktrees and local branches").fg(Color::Gray),
+            Line::from("github.com/mattenarle10/woodbin   ·   wb update").fg(ACCENT),
+        ]),
+        info,
+    );
+    rest
+}
+
 const TABS: [(Kind, &str); 3] = [
     (Kind::Worktree, "Worktrees"),
     (Kind::Branch, "Branches"),
@@ -69,10 +109,11 @@ pub(crate) fn reason(item: &Item) -> &str {
     match item.reason.as_str() {
         "ignored files will move, purge blocked" => "Ignored files move too. Purge blocked.",
         "clean and integrated" => "Clean and merged",
+        "tip outside base" => "Unmerged tip",
+        "checked out" => "In use by a worktree",
         "primary checkout" => "Main checkout",
-        "tracked or untracked changes" => "Local changes",
         "locked worktree" => "Locked",
-        "integrated, backup required" => "Merged. Back up before deletion.",
+        "integrated, backup required" => "Merged · automatic backup",
         "unmerged, individual confirmation required" => "Unmerged. Review separately.",
         _ => &item.reason,
     }
@@ -81,7 +122,7 @@ pub(crate) fn reason(item: &Item) -> &str {
 fn toggle(selected: &mut BTreeSet<usize>, index: usize, items: &[Item]) -> String {
     let item = &items[index];
     if !item.selectable() {
-        return reason(item).into();
+        return format!("Can't select · {}", reason(item));
     }
     if !selected.remove(&index) {
         if !selected.is_empty()
@@ -94,11 +135,28 @@ fn toggle(selected: &mut BTreeSet<usize>, index: usize, items: &[Item]) -> Strin
         }
         selected.insert(index);
     }
+    if item.edits.is_some() && selected.contains(&index) {
+        return "Move with edits · undo available · purge blocked".into();
+    }
     String::new()
 }
 
+fn tint(item: &Item) -> Color {
+    if !item.selectable() {
+        Color::Gray
+    } else if item.edits.is_some() || item.ignored {
+        Color::Yellow
+    } else {
+        match item.action {
+            Action::Delete | Action::Unmerged => Color::LightRed,
+            Action::Archive => Color::LightMagenta,
+            _ => Color::LightGreen,
+        }
+    }
+}
+
 fn highlight() -> Style {
-    Style::default().bg(Color::DarkGray).fg(Color::White).bold()
+    Style::default().bg(Color::DarkGray).bold()
 }
 
 fn input() -> Result<Event> {
@@ -156,16 +214,25 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                         .contains(&needle))
             })
             .collect();
-        visible.sort_by_key(|(_, i)| (!i.selectable(), i.action == Action::Unmerged));
+        visible.sort_by_key(|(_, i)| {
+            (
+                !i.selectable(),
+                i.action == Action::Unmerged,
+                i.edits.is_some(),
+            )
+        });
+        let available = visible.iter().take_while(|(_, i)| i.selectable()).count();
         pos = pos.min(visible.len().saturating_sub(1));
         state.select((!visible.is_empty()).then_some(pos));
         let mut tabs = [Rect::default(); 3];
         let mut body = Rect::default();
+        let mut review_button = Rect::default();
         term.draw(|f| {
             let area = f.area().inner(Margin {
                 horizontal: 1,
                 vertical: 0,
             });
+            let area = banner(f, area);
             let narrow = area.width < 68;
             let short = area.height < 13;
             let [heading, bar, list, detail, footer] = Layout::vertical([
@@ -188,18 +255,24 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     .to_string_lossy()
                     .into_owned()
             };
-            let [left, right] =
-                Layout::horizontal([Constraint::Fill(1), Constraint::Length(13)]).areas(heading);
+            let summary = if narrow {
+                format!("{} selected", selected.len())
+            } else {
+                format!(
+                    "{available} selectable here  ·  {} selected",
+                    selected.len()
+                )
+            };
+            let [left, right] = Layout::horizontal([
+                Constraint::Fill(1),
+                Constraint::Length(summary.chars().count() as u16),
+            ])
+            .areas(heading);
             f.render_widget(
                 Line::from(vec!["wb  ".fg(ACCENT).bold(), heading_text.bold()]),
                 left,
             );
-            f.render_widget(
-                Line::from(format!("{} selected", selected.len()))
-                    .right_aligned()
-                    .fg(ACCENT),
-                right,
-            );
+            f.render_widget(Line::from(summary).right_aligned().fg(ACCENT), right);
             let mut x = bar.x;
             for (n, (_, label)) in TABS.iter().enumerate() {
                 let text = if area.width < 40 {
@@ -218,7 +291,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 f.render_widget(Line::styled(text, style), rect);
                 x += w;
             }
-            let rows = visible.iter().map(|(idx, item)| {
+            let rows = visible.iter().enumerate().map(|(row, (idx, item))| {
                 let marker = if selected.contains(idx) {
                     "[x]"
                 } else if item.selectable() {
@@ -230,22 +303,25 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 if multi && let Some(repo) = item.repo.file_name() {
                     label = format!("{}/{}", repo.to_string_lossy(), label);
                 }
-                let color = if item.ignored || item.action == Action::Unmerged {
-                    Color::Yellow
-                } else if item.selectable() {
-                    Color::LightGreen
-                } else {
-                    Color::Gray
-                };
+                let color = tint(item);
                 let size = item
                     .size_bytes
                     .map(|n| format!("{:.1} MiB", n as f64 / 1048576.))
                     .unwrap_or_default();
+                let message = if row == pos && !note.is_empty() {
+                    note.clone()
+                } else {
+                    reason(item).to_owned()
+                };
                 Row::new([
                     marker.to_string(),
                     label,
-                    format!("{:?}", item.action),
-                    reason(item).to_owned(),
+                    if item.action == Action::Move && item.edits.is_some() {
+                        "Move !".into()
+                    } else {
+                        format!("{:?}", item.action)
+                    },
+                    message,
                     size,
                 ])
                 .fg(color)
@@ -289,7 +365,11 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
             if let Some((_, i)) = visible.get(pos) {
                 let warning = if note.is_empty() { reason(i) } else { &note };
                 let mut lines = vec![Line::from(warning).fg(
-                    if i.ignored || !note.is_empty() || i.action == Action::Unmerged {
+                    if i.edits.is_some()
+                        || i.ignored
+                        || !note.is_empty()
+                        || i.action == Action::Unmerged
+                    {
                         Color::Yellow
                     } else {
                         ACCENT
@@ -323,6 +403,18 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
             }
             let help = if filter {
                 "Type to filter   Enter done   Esc clear"
+            } else if available == 0 && selected.is_empty() && !visible.is_empty() {
+                if narrow {
+                    "Nothing selectable here\nTab view  / find  h undo  q quit"
+                } else {
+                    "Nothing selectable here   Tab view   / filter   h history   q quit"
+                }
+            } else if visible.get(pos).is_some_and(|(_, item)| !item.selectable()) {
+                if narrow {
+                    "Keep rows are protected\nTab view  Enter review  q quit"
+                } else {
+                    "Keep rows are protected   Tab view   / filter   Enter review   q quit"
+                }
             } else if narrow {
                 "Space select  Enter review\nTab view  / find  h undo  q quit"
             } else if area.width < 90 {
@@ -330,10 +422,28 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
             } else {
                 "↑↓ move   Tab view   Space select   / filter   h history   Enter review   q quit"
             };
-            f.render_widget(Paragraph::new(help).fg(ACCENT), footer);
+            if !filter && !selected.is_empty() {
+                let [button, rest] =
+                    Layout::horizontal([Constraint::Length(16), Constraint::Fill(1)]).areas(footer);
+                review_button = Rect::new(button.x, button.y, button.width, button.height.min(1));
+                f.render_widget(
+                    Line::from(" Enter  Review ")
+                        .bg(ACCENT)
+                        .fg(Color::Black)
+                        .bold(),
+                    review_button,
+                );
+                f.render_widget(
+                    Line::from(" Space toggle   Tab view   / filter   q quit").fg(ACCENT),
+                    rest,
+                );
+            } else {
+                f.render_widget(Paragraph::new(help).fg(ACCENT), footer);
+            }
         })?;
         let event = input()?;
-        if let Event::Mouse(m) = event {
+        let clicked_review = matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && review_button.contains(Position::new(m.column,m.row)));
+        if !clicked_review && let Event::Mouse(m) = event {
             if m.kind == MouseEventKind::Down(MouseButton::Left) && !filter {
                 let point = Position::new(m.column, m.row);
                 if let Some(n) = tabs.iter().position(|r| r.contains(point)) {
@@ -357,7 +467,13 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 continue;
             }
         }
-        let Some(code) = key(event) else { continue };
+        let Some(code) = (if clicked_review {
+            Some(KeyCode::Enter)
+        } else {
+            key(event)
+        }) else {
+            continue;
+        };
         if code == KeyCode::Char('\x03') {
             return Ok(Choice::Cancel);
         }
@@ -404,11 +520,15 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 }
             }
             KeyCode::Enter if !selected.is_empty() => {
-                return Ok(Choice::Review(
-                    selected.iter().map(|i| items[*i].clone()).collect(),
-                ));
+                let chosen: Vec<_> = selected.iter().map(|i| items[*i].clone()).collect();
+                if review(term, &chosen)? {
+                    return Ok(Choice::Review(chosen));
+                }
             }
-            KeyCode::Enter => note = "Select an item with Space first.".into(),
+            KeyCode::Enter if available == 0 => {
+                note = "Nothing selectable here. Tab changes views.".into()
+            }
+            KeyCode::Enter => note = "Select a [ ] row with Space first.".into(),
             _ => (),
         }
     }
@@ -508,11 +628,244 @@ fn history(term: &mut ratatui::DefaultTerminal) -> Result<Option<Run>> {
             Some(KeyCode::Down | KeyCode::Char('j')) => {
                 pos = (pos + 1).min(runs.len().saturating_sub(1))
             }
-            Some(KeyCode::Enter) if current.is_some_and(|r| pending(r) > 0) => {
-                return Ok(runs.into_iter().nth(pos));
+            Some(KeyCode::Enter) => {
+                if let Some(run) = current
+                    && pending(run) > 0
+                    && review_undo(term, run)?
+                {
+                    return Ok(runs.into_iter().nth(pos));
+                }
             }
             _ => {}
         }
         state.select((!runs.is_empty()).then_some(pos));
+    }
+}
+
+fn review_undo(term: &mut ratatui::DefaultTerminal, run: &Run) -> Result<bool> {
+    let mut lines = vec![Line::from(run.id.as_str()).fg(ACCENT), Line::default()];
+    for entry in &run.entries {
+        if matches!(entry.state, State::Planned | State::Undone | State::Purged) {
+            continue;
+        }
+        let item = &entry.item;
+        lines.push(
+            Line::from(format!("Restore  {}", item.name))
+                .light_green()
+                .bold(),
+        );
+        if item.kind == Kind::Branch {
+            lines.push(Line::from(format!(
+                "  {}  ·  {}",
+                item.repo.display(),
+                item.oid
+            )));
+        }
+        lines.push(Line::from(format!("  From {}", entry.storage.display())).fg(Color::Gray));
+        lines.push(Line::default());
+    }
+    dialog(term, "Undo run", Color::LightGreen, lines, vec![], true)
+}
+
+fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> {
+    let count = |action| chosen.iter().filter(|i| i.action == action).count();
+    let unmerged = count(Action::Unmerged) > 0;
+    ensure!(
+        !unmerged || chosen.len() == 1,
+        "review unmerged branches individually"
+    );
+    let deletes = count(Action::Delete) + count(Action::Unmerged);
+    let edits = chosen.iter().any(|i| i.edits.is_some());
+    let ignored = chosen.iter().any(|i| i.ignored);
+    let n = chosen.len();
+    let label = if unmerged {
+        "Delete unmerged".into()
+    } else if deletes == n {
+        format!("Delete {}", crate::counted(n, "branch", "branches"))
+    } else if count(Action::Move) == n {
+        format!("Move {}", crate::counted(n, "worktree", "worktrees"))
+    } else if count(Action::Archive) == n {
+        format!(
+            "Archive {}",
+            crate::counted(n, "registration", "registrations")
+        )
+    } else {
+        format!("Apply {n} changes")
+    };
+    let color = if deletes > 0 {
+        Color::LightRed
+    } else if edits || ignored {
+        Color::Yellow
+    } else {
+        Color::LightGreen
+    };
+    let mut lines = Vec::new();
+    for item in chosen {
+        lines.push(
+            Line::from(format!("{:?}  {}", item.action, item.name))
+                .fg(tint(item))
+                .bold(),
+        );
+        let location = if item.kind == Kind::Branch {
+            item.repo.display().to_string()
+        } else {
+            item.branch.as_deref().unwrap_or("detached").to_owned()
+        };
+        lines.push(
+            Line::from(format!("  {location}  ·  {}  ·  {}", item.oid, item.base)).fg(Color::Gray),
+        );
+        if item.edits.is_some() || item.action == Action::Archive {
+            lines.push(Line::from(format!("  {}", reason(item))).fg(tint(item)));
+        }
+        lines.push(Line::default());
+    }
+    let mut warnings = vec![];
+    if edits || ignored {
+        let warning = match (edits, ignored) {
+            (true, true) => "Edits and ignored files move too. Purge blocked.",
+            (true, _) => "Your edits move too. Purge blocked.",
+            _ => "Ignored files move too. Purge blocked.",
+        };
+        warnings.push(Line::from(warning).yellow().bold());
+    }
+    if deletes > 0 {
+        warnings.push(
+            Line::from(format!(
+                "{} · Woodbin verifies a backup before deletion.",
+                crate::counted(deletes, "local branch", "local branches")
+            ))
+            .light_red(),
+        );
+    }
+    if unmerged {
+        warnings.push(
+            Line::from("Unmerged branch. Press → to choose Delete.")
+                .light_red()
+                .bold(),
+        );
+    }
+    dialog(term, &label, color, lines, warnings, !unmerged)
+}
+
+fn dialog(
+    term: &mut ratatui::DefaultTerminal,
+    label: &str,
+    color: Color,
+    lines: Vec<Line<'_>>,
+    warnings: Vec<Line<'_>>,
+    mut confirm: bool,
+) -> Result<bool> {
+    let details = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let notice = Paragraph::new(warnings).wrap(Wrap { trim: true });
+    let mut offset = 0;
+
+    loop {
+        let mut yes = Rect::default();
+        let mut no = Rect::default();
+        let mut can_confirm = false;
+        let mut page = 1;
+        term.draw(|f| {
+            let area = f.area().inner(Margin {
+                horizontal: 1,
+                vertical: 0,
+            });
+            let warning_height = notice.line_count(area.width.max(1)) as u16;
+            if area.width < 34.max(label.len() as u16 + 20) || area.height < 6 + warning_height {
+                f.render_widget(
+                    Paragraph::new("Enlarge terminal or press Esc.").wrap(Wrap { trim: true }),
+                    area,
+                );
+                return;
+            }
+            can_confirm = true;
+            let [header, body, warning, buttons] = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Min(3),
+                Constraint::Length(warning_height),
+                Constraint::Length(1),
+            ])
+            .areas(area);
+            let end = details
+                .line_count(body.width)
+                .saturating_sub(body.height as usize)
+                .min(u16::MAX as usize) as u16;
+            offset = offset.min(end);
+            page = body.height.saturating_sub(1).max(1);
+            let title = if end > 0 {
+                format!(
+                    "Review  ·  ↑↓ scroll  {}/{}",
+                    offset as usize + 1,
+                    end as usize + 1
+                )
+            } else {
+                "Review selection".into()
+            };
+            f.render_widget(Line::from(title).fg(ACCENT).bold(), header);
+            f.render_widget(details.clone().scroll((offset, 0)), body);
+            f.render_widget(&notice, warning);
+            let action = format!(" Enter  {label} ");
+            // A double-click on Review should land on Back, never on Delete.
+            let [back, _, submit] = Layout::horizontal([
+                Constraint::Length(10),
+                Constraint::Min(1),
+                Constraint::Length(action.len() as u16),
+            ])
+            .areas(buttons);
+            yes = submit;
+            no = back;
+            let style = |active: bool, tint| {
+                if active {
+                    Style::default().bg(tint).fg(Color::Black).bold()
+                } else {
+                    Style::default().fg(tint)
+                }
+            };
+            f.render_widget(
+                Line::styled(
+                    if confirm { " Esc Back " } else { "Enter Back" },
+                    style(!confirm, ACCENT),
+                ),
+                back,
+            );
+            f.render_widget(
+                Line::styled(
+                    if confirm {
+                        action
+                    } else {
+                        format!(" {label} ")
+                    },
+                    style(confirm, color),
+                ),
+                submit,
+            );
+        })?;
+        let event = input()?;
+        if matches!(event, Event::Key(k) if k.kind == KeyEventKind::Repeat && k.code == KeyCode::Enter)
+        {
+            continue;
+        }
+        if let Event::Mouse(m) = event
+            && m.kind == MouseEventKind::Down(MouseButton::Left)
+        {
+            let point = Position::new(m.column, m.row);
+            if yes.contains(point) {
+                return Ok(true);
+            }
+            if no.contains(point) {
+                return Ok(false);
+            }
+        }
+        match key(event) {
+            Some(KeyCode::Esc | KeyCode::Char('q' | '\x03')) => return Ok(false),
+            Some(KeyCode::Enter) if can_confirm => return Ok(confirm),
+            Some(KeyCode::Left) => confirm = false,
+            Some(KeyCode::Right) => confirm = true,
+            Some(KeyCode::Tab | KeyCode::BackTab) => confirm = !confirm,
+            Some(KeyCode::Up | KeyCode::Char('k')) => offset = offset.saturating_sub(1),
+            Some(KeyCode::Down | KeyCode::Char('j')) => offset = offset.saturating_add(1),
+            Some(KeyCode::PageUp) => offset = offset.saturating_sub(page),
+            Some(KeyCode::PageDown) => offset = offset.saturating_add(page),
+            _ => {}
+        }
     }
 }

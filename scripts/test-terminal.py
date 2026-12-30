@@ -87,25 +87,49 @@ with tempfile.TemporaryDirectory() as temp:
     git("worktree", "add", "-q", "--detach", str(tree))
     terminal([], [(b"Space", b"h"), (b"previous", b"h"), (b"Space", b"q")])
     assert tree.is_dir()
-    terminal(["clean"], [(b"Space", b" \r"), (b"Type apply 1", b"\r")], code=1)
+    terminal(["clean"], [(b"Space", b" \r"), (b"Move 1 worktree", b"\x1b"), (b"Review", b"q")])
     terminal([], [(b"Space", b"\x03")])
     terminal([], [(b"Space", b"/"), (b"filter", b"missing\r"), (b"No matches", b"q")])
     terminal([], [(b"wb", (30, 120)), (b"Space", b"q")], size=(9, 36))
     # SGR mouse coordinates start at one. Select and cancel via the first row.
-    terminal(["."], [(b"Space", b"\x1b[<0;9;5M\x1b[<0;9;5m"), (b"[x]", b"\r"),
-                     (b"Type apply 1", b"\r")], code=1)
-    terminal([], [(b"Worktrees", b"\x1b[<0;18;2M\x1b[<0;18;2m"), (b"checked out", b"q")])
+    terminal(["."], [(b"Space", b"\x1b[<0;9;9M\x1b[<0;9;9m"), (b"[x]", b"\r"),
+                     (b"Move 1 worktree", b"\x1b"), (b"Review", b"q")])
+    terminal([], [(b"Worktrees", b"\x1b[<0;18;6M\x1b[<0;18;6m"), (b"In use by a worktree", b" "), (b"Can't select", b"q")])
     terminal(["undo"], [(b"No previous runs", b"q")])
     assert tree.is_dir() and not (root / "state").exists()
-    terminal(["clean"], [(b"Space", b" \r"), (b"Type apply 1", b"apply 1\r")])
+    terminal(["clean"], [(b"Space", b" \r"), (b"Move 1 worktree", b"\r")])
     assert not tree.exists()
     run = json.loads(subprocess.check_output([wb, "history", "--json"], cwd=repo, env=env))[0]
-    terminal(["undo"], [(b"to review", b"\r"), (b"Type undo", b"\r")], code=1)
+    terminal(["undo"], [(b"to review", b"\r"), (b"Undo run", b"\x1b"), (b"to review", b"q")])
     assert not tree.exists()
     terminal(["undo", run["id"]], [(b"Type undo", ("undo " + run["id"] + "\r").encode())])
     assert tree.is_dir()
-    terminal(["."], [(b"Space", b" \r"), (b"Type apply 1", b"apply 1\r")])
+    terminal(["."], [(b"Space", b"\x1b[<0;9;9M\x1b[<0;9;9m"),
+                     (b"[x]", b"\x1b[<0;8;30M\x1b[<0;8;30m"),
+                     (b"Move 1 worktree", b"\x1b[<0;112;30M\x1b[<0;112;30m")])
     assert not tree.exists()
-    terminal(["undo"], [(b"to review", b"\r"), (b"Type undo", b"undo\r")])
+    terminal(["undo"], [(b"to review", b"\r"), (b"Undo run", b"\r")])
     assert tree.is_dir()
+    (tree / "note").write_text("unfinished")
+    terminal([], [(b"untracked entry", b" \r"), (b"Your edits move too", b"\r")])
+    assert not tree.exists()
+    terminal(["undo"], [(b"to review", b"\r"), (b"Undo run", b"\r")])
+    assert (tree / "note").read_text() == "unfinished"
+    git("branch", "done-one")
+    git("branch", "done-two")
+    branches = [(b"Space", b"\t"), (b"done-one", b" j \r")]
+    terminal([], branches + [(b"Delete 2 branches", b"\x1b[D\r"), (b"Review", b"q")])
+    git("show-ref", "--verify", "--quiet", "refs/heads/done-one")
+    terminal([], branches + [(b"Delete 2 branches", b"\r")])
+    assert subprocess.check_output(["git","branch","--list","done-*"], cwd=repo,env=env) == b""
+    terminal(["undo"], [(b"to review", b"\r"), (b"Undo run", b"\r")])
+    git("show-ref", "--verify", "--quiet", "refs/heads/done-one")
+    git("show-ref", "--verify", "--quiet", "refs/heads/done-two")
+    git("switch", "-q", "-c", "unique")
+    git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+        "commit", "--allow-empty", "-qm", "unique")
+    git("switch", "-q", "main")
+    terminal([], [(b"Space", b"\t/unique\r"), (b"unique", b" \r"),
+                  (b"Delete unmerged", b"\r"), (b"Review", b"q")])
+    git("show-ref", "--verify", "--quiet", "refs/heads/unique")
     print("PASS: keyboard, mouse, filter, resize, cancellation, move, undo picker and explicit ID")
