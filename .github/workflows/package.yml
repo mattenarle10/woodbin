@@ -1,0 +1,26 @@
+name: Package release candidates
+on: workflow_dispatch
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  package:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: bash scripts/package.sh
+      - uses: actions/attest@v4
+        with:
+          subject-path: target/dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: woodbin-${{ runner.os }}-${{ runner.arch }}
+          path: target/dist/*
+          if-no-files-found: error
