@@ -40,8 +40,8 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin
           bash scripts/package.sh aarch64-apple-darwin
-          lipo -verify_arch arm64 target/aarch64-apple-darwin/release/wb
-          lipo -verify_arch arm64 target/aarch64-apple-darwin/release/woodbin
+          lipo target/aarch64-apple-darwin/release/wb -verify_arch arm64
+          lipo target/aarch64-apple-darwin/release/woodbin -verify_arch arm64
       - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         with:
