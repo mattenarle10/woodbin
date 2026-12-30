@@ -361,7 +361,11 @@ pub(crate) fn final_guard(item: &Item) -> Result<()> {
             PathBuf::from(git(tree, &["rev-parse", "--absolute-git-dir"])?) == admin,
             "registration changed"
         );
-        ensure!(status(tree)? == item.ignored, "ignored files changed");
+        let (ignored, edits) = status(tree)?;
+        ensure!(
+            ignored == item.ignored && edits == item.edits,
+            "checkout changes differ from review"
+        );
     }
     let head = String::from_utf8(output(admin_command(repo, admin).args([
         "rev-parse",
@@ -402,8 +406,12 @@ pub fn apply(items: &[Item], roots: &[PathBuf], opts: &Options) -> Result<Run> {
             batches.entry(&item.common).or_default().push(item);
         }
         let storage = stored_path(&run, item, i)?;
+        let mut recorded = item.clone();
+        if let Some(edits) = &mut recorded.edits {
+            edits.listing = Vec::new();
+        }
         run.entries.push(Entry {
-            item: item.clone(),
+            item: recorded,
             storage,
             state: State::Planned,
         });
@@ -544,6 +552,10 @@ fn restore(entry: &Entry) -> Result<()> {
 }
 
 fn check_purge(entry: &Entry) -> Result<()> {
+    ensure!(
+        entry.item.edits.is_none(),
+        "moved with edits. Restore with wb undo first"
+    );
     let item = &entry.item;
     let p = &entry.storage;
     ensure!(
@@ -577,7 +589,9 @@ fn check_purge(entry: &Entry) -> Result<()> {
         !active_paths()?.iter().any(|cwd| cwd.starts_with(p)),
         "active checkout"
     );
-    ensure!(!status(p)?, "ignored files remain");
+    let (ignored, edits) = status(p)?;
+    ensure!(edits.is_none(), "local changes remain");
+    ensure!(!ignored, "ignored files remain");
     let extra = bytes(p, &["ls-files", "--others", "-z"])?;
     ensure!(extra.is_empty(), "extra files remain");
     Ok(())

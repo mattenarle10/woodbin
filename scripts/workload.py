@@ -72,7 +72,7 @@ def fixture(base, count, repositories, mixed=False, files=0):
         elif case == 9:
             git(tree, "commit", "-q", "--allow-empty", "-m", "local")
             git(tree, "checkout", "-q", "--detach", "main")
-        return str(tree), {0: "move", 5: "move", 7: "move", 8: "archive"}.get(case, "keep")
+        return str(tree), {0: "move", 1: "move", 2: "move", 3: "move", 5: "move", 7: "move", 8: "archive"}.get(case, "keep")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         mains = list(pool.map(create, range(repositories)))

@@ -30,6 +30,15 @@ pub enum Action {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edits {
+    pub tracked: usize,
+    pub untracked: usize,
+    // Recheck the same paths at write time without storing filenames in journals.
+    #[serde(skip)]
+    pub(crate) listing: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub repo: PathBuf,
     pub common: PathBuf,
@@ -42,6 +51,8 @@ pub struct Item {
     pub action: Action,
     pub reason: String,
     pub ignored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Edits>,
     pub size_bytes: Option<u64>,
     pub admin: Option<PathBuf>,
     pub identity: Option<(u64, u64)>,
@@ -281,7 +292,7 @@ fn sizes(p: &Path) -> Result<u64> {
     Ok(total)
 }
 
-pub fn status(p: &Path) -> Result<bool> {
+pub fn status(p: &Path) -> Result<(bool, Option<Edits>)> {
     let result = bytes(
         p,
         &[
@@ -293,12 +304,32 @@ pub fn status(p: &Path) -> Result<bool> {
             "--ignore-submodules=none",
         ],
     )?;
-    let mut ignored = false;
-    for f in result.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        ensure!(f.starts_with(b"!! "), "tracked or untracked changes");
-        ignored = true;
+    let (mut tracked, mut untracked, mut ignored) = (0, 0, false);
+    let mut entries = result.split(|b| *b == 0).filter(|s| !s.is_empty());
+    while let Some(entry) = entries.next() {
+        if entry.starts_with(b"!! ") {
+            ignored = true;
+        } else if entry.starts_with(b"?? ") {
+            untracked += 1;
+        } else {
+            tracked += 1;
+            // A rename or copy has a second NUL-delimited path in porcelain v1.
+            if entry
+                .get(..2)
+                .is_some_and(|xy| xy.contains(&b'R') || xy.contains(&b'C'))
+            {
+                entries.next();
+            }
+        }
     }
-    Ok(ignored)
+    Ok((
+        ignored,
+        (tracked + untracked > 0).then_some(Edits {
+            tracked,
+            untracked,
+            listing: result,
+        }),
+    ))
 }
 // Recognize only the plain SHA-1 v2 layout in gitformat-index(5).
 // A miss delegates to Git, including split/sparse indexes and long names.
@@ -631,7 +662,7 @@ impl ContextData<'_> {
             self.options.only.is_none() && item.oid.len() == 40,
         )?;
         if !t.prunable {
-            item.ignored = status(p)?;
+            (item.ignored, item.edits) = status(p)?;
         }
         self.guard(item)?;
         ensure!(self.integrated(item)?, "tip outside base");
@@ -648,12 +679,19 @@ impl ContextData<'_> {
             item.reason = "missing directory, clean index".into();
         } else {
             item.action = Action::Move;
-            item.reason = if item.ignored {
-                "ignored files will move, purge blocked"
+            item.reason = if let Some(edits) = &item.edits {
+                let changes = match (edits.tracked, edits.untracked) {
+                    (0, n) => crate::counted(n, "untracked entry", "untracked entries"),
+                    (n, 0) => crate::counted(n, "tracked change", "tracked changes"),
+                    (n, m) => format!("{n} tracked, {m} untracked"),
+                };
+                let extra = if item.ignored { " + ignored files" } else { "" };
+                format!("{changes}{extra} · purge blocked")
+            } else if item.ignored {
+                "ignored files will move, purge blocked".into()
             } else {
-                "clean and integrated"
-            }
-            .into();
+                "clean and integrated".into()
+            };
         }
         Ok(())
     }
@@ -982,6 +1020,7 @@ pub fn scan_repo(
         action: Action::Keep,
         reason: String::new(),
         ignored: false,
+        edits: None,
         size_bytes: None,
         admin: None,
         identity: None,

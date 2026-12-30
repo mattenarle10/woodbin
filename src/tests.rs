@@ -151,7 +151,8 @@ fn primary_dirty_locked_active_and_hidden() {
             .any(|i| i.reason == "active working directory")
     );
     fs::write(p.join("file"), "changed").unwrap();
-    assert!(!f.get(&p).selectable());
+    assert_eq!(f.get(&p).action, Action::Move);
+    assert!(f.get(&p).edits.is_some());
     assert!(f.apply(&clean).is_err());
     git(&p, &["update-index", "--assume-unchanged", "file"]).unwrap();
     assert!(!f.get(&p).selectable());
@@ -267,13 +268,49 @@ fn relative_pointers_and_discovery() {
 }
 
 #[test]
-fn staged_and_untracked_files_block_live_moves() {
+fn move_with_edits_preserves_index_working_files_and_untracked_files() {
     let f = Fixture::new();
     let p = f.tree("edits");
     fs::write(p.join("extra"), "extra").unwrap();
-    assert!(!f.get(&p).selectable());
-    git(&p, &["add", "extra"]).unwrap();
-    assert!(!f.get(&p).selectable());
+    let first = f.get(&p);
+    assert_eq!(first.edits.as_ref().unwrap().untracked, 1);
+    fs::rename(p.join("extra"), p.join("note")).unwrap();
+    assert!(final_guard(&first).is_err());
+    assert!(f.apply(&first).is_err());
+    git(&p, &["mv", "file", "renamed"]).unwrap();
+    fs::write(p.join("renamed"), "staged").unwrap();
+    git(&p, &["add", "renamed"]).unwrap();
+    fs::write(p.join("renamed"), "unstaged").unwrap();
+    fs::create_dir(p.join("cache")).unwrap();
+    fs::write(p.join("cache/local"), "ignored").unwrap();
+    let row = f.get(&p);
+    assert_eq!(row.action, Action::Move);
+    assert!(row.ignored && row.reason.contains("purge blocked"));
+    let before = git(&p, &["status", "--porcelain=v1"]).unwrap();
+    let run = f.apply(&row).unwrap();
+    assert!(!p.exists());
+    let mut reload = Run::load(&run.id).unwrap();
+    assert!(recover(&mut reload, true).is_err());
+    recover(&mut reload, false).unwrap();
+    assert_eq!(git(&p, &["status", "--porcelain=v1"]).unwrap(), before);
+    assert_eq!(git(&p, &["show", ":renamed"]).unwrap(), "staged");
+    assert_eq!(fs::read(p.join("renamed")).unwrap(), b"unstaged");
+    assert_eq!(fs::read(p.join("note")).unwrap(), b"extra");
+    assert_eq!(fs::read(p.join("cache/local")).unwrap(), b"ignored");
+}
+
+#[test]
+fn edited_move_cannot_be_purged_even_if_cleaned_in_quarantine() {
+    let f = Fixture::new();
+    let p = f.tree("edit");
+    git(&p, &["mv", "file", "renamed"]).unwrap();
+    let row = f.get(&p);
+    assert_eq!(row.edits.as_ref().unwrap().tracked, 1);
+    let mut run = f.apply(&row).unwrap();
+    git(&run.entries[0].storage, &["mv", "renamed", "file"]).unwrap();
+    assert!(recover(&mut run, true).is_err());
+    recover(&mut run, false).unwrap();
+    assert!(p.join("file").exists());
 }
 
 #[test]
