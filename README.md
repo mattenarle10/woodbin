@@ -1,6 +1,12 @@
 # Woodbin
 
-Review Git worktrees and local branches across projects. Move a checkout aside, restore it later, or remove it after a second review.
+A Rust CLI for Git worktree and local branch cleanup on macOS and Linux. Move a checkout aside with `wb clean`. Get it back with `wb undo`.
+
+[![Woodbin tests](https://github.com/mattenarle10/woodbin/actions/workflows/ci.yml/badge.svg)](https://github.com/mattenarle10/woodbin/actions/workflows/ci.yml) · [MIT](LICENSE) · [Recovery](docs/RECOVERY.md) · [Benchmarks](BENCHMARKS.md)
+
+![Woodbin moves a worktree containing an ignored file, leaves two protected checkouts alone and restores the file with undo.](docs/media/woodbin.gif)
+
+[Watch the 19-second video](docs/media/woodbin.mp4) · [Try it in a disposable repo](docs/DEMO.md)
 
 **0.2 preview.** Use `wb` or `woodbin`. Start with an offline scan. Test recovery in a disposable repo before relying on it for real work.
 
@@ -9,12 +15,12 @@ Review Git worktrees and local branches across projects. Move a checkout aside, 
 You need Rust 1.95 or later to build, a recent Git with `--no-lazy-fetch`, and `lsof` for active checkout checks. Use trusted local repositories on macOS or Linux.
 
 ```sh
-cargo install --locked --path .
-wb scan --quick ~/projects
-wb clean ~/projects
+cargo install --locked --git https://github.com/mattenarle10/woodbin.git woodbin
+wb scan --quick .
+wb scan .
 ```
 
-For a local build, run `cargo build --release --locked`. The executable is `./target/release/wb`. Check for an existing `wb` command before you install.
+Run the two scans inside a trusted Git repo. For a local build, run `cargo build --release --locked`. The executable is `./target/release/wb`. Check for an existing `wb` command before you install.
 
 | Command | Result |
 | --- | --- |
@@ -77,6 +83,8 @@ Journals contain private paths. Bundles can contain the entire history of a proj
 - Git filters can run local programs. Only inspect repositories you trust. Unknown Git state, hidden index flags, submodules, and unsupported paths can prevent cleanup.
 
 ## Recovery
+
+[Recover an interrupted run or inspect a branch bundle](docs/RECOVERY.md)
 
 Woodbin writes the plan to `run.json` and saves each transition in `state-N.json`. Keep these files together. Use `wb history` for current status. Version 0.2 can read 0.1 journals. Older builds cannot read the new transitions.
 
