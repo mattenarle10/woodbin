@@ -23,9 +23,12 @@ macro_rules! say {
 #[command(
     version,
     about,
-    after_help = "Run without arguments for interactive cleanup. Nothing is preselected."
+    args_conflicts_with_subcommands = true,
+    after_help = "wb [folder] opens the picker. Use wb scan for a report or wb undo to restore a run."
 )]
 struct Cli {
+    #[command(flatten)]
+    options: Options,
     #[command(subcommand)]
     command: Option<Cmd>,
 }
@@ -40,8 +43,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Restore a run without overwriting paths or branches
-    Undo { run_id: String },
+    /// Choose a run to restore, or supply its ID
+    Undo { run_id: Option<String> },
     /// Permanently remove eligible quarantined checkouts
     Purge { run_id: String },
 }
@@ -174,7 +177,7 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     let (roots, repos) = scope(opts)?;
     let plain = !interactive && !opts.json && !opts.markdown;
     let mut settings = opts.clone();
-    settings.progress = interactive || (plain && io::stderr().is_terminal() && !opts.quick);
+    settings.progress = plain && io::stderr().is_terminal() && !opts.quick;
     let opts = &settings;
     if interactive {
         eprintln!(
@@ -189,12 +192,8 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
         let mut reports: Vec<_> = repos
             .par_iter()
             .map(|dir| {
-                let rows = scan::scan_repo(dir, &roots, opts, Some(&[]))
-                    .with_context(|| dir.display().to_string());
-                if interactive && let Ok(items) = &rows {
-                    eprintln!("{} · {} entries", dir.display(), items.len());
-                }
-                rows
+                scan::scan_repo(dir, &roots, opts, Some(&[]))
+                    .with_context(|| dir.display().to_string())
             })
             .collect();
         if let Some(worker) = active {
@@ -285,31 +284,40 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
         for e in &report.errors {
             eprintln!("{e}")
         }
-        say!(
-            "{} · {} · {} · {} selectable",
-            counted(repos.len(), "repository", "repositories"),
-            counted(
-                rows.iter().filter(|i| i.kind != Kind::Branch).count(),
-                "registration",
-                "registrations"
-            ),
-            counted(
-                rows.iter().filter(|i| i.kind == Kind::Branch).count(),
-                "branch",
-                "branches"
-            ),
-            rows.iter().filter(|i| i.selectable()).count()
-        );
+        if !interactive {
+            say!(
+                "{} · {} · {} · {} selectable",
+                counted(repos.len(), "repository", "repositories"),
+                counted(
+                    rows.iter().filter(|i| i.kind != Kind::Branch).count(),
+                    "registration",
+                    "registrations"
+                ),
+                counted(
+                    rows.iter().filter(|i| i.kind == Kind::Branch).count(),
+                    "branch",
+                    "branches"
+                ),
+                rows.iter().filter(|i| i.selectable()).count()
+            );
+        }
     }
     ensure!(report.errors.is_empty(), "incomplete scan");
     if interactive {
-        let chosen = ui::pick(rows)?;
-        if chosen.is_empty() {
-            return Ok(());
-        }
+        let chosen = match ui::pick(rows)? {
+            ui::Choice::Cancel => return Ok(()),
+            ui::Choice::Undo(run) => return restore_review(run, false, true),
+            ui::Choice::Review(items) => items,
+        };
         for r in &chosen {
-            say!("{}  {}  base {}", r.repo.display(), r.oid, r.base);
-            print_row(r)?;
+            say!("\n{:?}  {}", r.action, r.name);
+            if r.kind == Kind::Branch {
+                say!("  Repo   {}", r.repo.display());
+            } else if let Some(branch) = &r.branch {
+                say!("  Branch {branch}");
+            }
+            say!("  Tip    {}  (base {})", r.oid, r.base);
+            say!("  {}", ui::reason(r));
         }
         if chosen.iter().any(|i| i.action == Action::Unmerged) {
             ensure!(chosen.len() == 1, "select one unmerged branch at a time");
@@ -318,7 +326,7 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
         confirm(&format!("apply {}", chosen.len()))?;
         let run = recovery::apply(&chosen, &roots, opts)?;
         say!(
-            "Completed {}. Restore with wb undo {}",
+            "Completed {}. Run wb undo to restore.\nID  {}",
             counted(run.entries.len(), "action", "actions"),
             run.id
         );
@@ -329,14 +337,11 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
 fn show(run: &Run) -> Result<()> {
     say!("{}", run.id);
     for e in &run.entries {
-        say!(
-            "  {:?} {:?} {}  {}  {}",
-            e.state,
-            e.item.action,
-            e.item.repo.display(),
-            e.item.name,
-            e.storage.display()
-        );
+        say!("  {:?}  {:?}  {}", e.state, e.item.action, e.item.name);
+        if e.item.kind == Kind::Branch {
+            say!("    Repo    {}", e.item.repo.display());
+        }
+        say!("    Stored  {}", e.storage.display());
     }
     Ok(())
 }
@@ -356,10 +361,14 @@ fn execute() -> Result<()> {
         .num_threads(std::thread::available_parallelism()?.get().min(8))
         .build_global()?;
     match cli.command.unwrap_or_else(|| {
-        if io::stdout().is_terminal() && io::stdin().is_terminal() {
-            Cmd::Clean(Options::default())
+        let opts = cli.options;
+        if io::stdout().is_terminal()
+            && io::stdin().is_terminal()
+            && !(opts.quick || opts.json || opts.markdown)
+        {
+            Cmd::Clean(opts)
         } else {
-            Cmd::Scan(Options::default())
+            Cmd::Scan(opts)
         }
     }) {
         Cmd::Scan(o) => inspect(&o, false),
@@ -377,32 +386,35 @@ fn execute() -> Result<()> {
             }
             Ok(())
         }
-        cmd @ (Cmd::Undo { .. } | Cmd::Purge { .. }) => {
-            let purge = matches!(cmd, Cmd::Purge { .. });
-            let (Cmd::Undo { run_id } | Cmd::Purge { run_id }) = cmd else {
-                unreachable!()
-            };
-            let mut run = Run::load(&run_id)?;
-            show(&run)?;
-            if purge {
-                ensure!(
-                    run.entries.iter().any(|e| e.item.kind == Kind::Worktree
-                        && matches!(e.state, State::Done | State::PurgePending)),
-                    "no quarantined worktrees"
-                );
-                say!(
-                    "Permanent removal of eligible quarantined worktrees. Branch backups and archived registrations stay."
-                );
-            }
-            confirm(&format!(
-                "{} {run_id}",
-                if purge { "purge" } else { "undo" }
-            ))?;
-            recovery::recover(&mut run, purge)?;
-            show(&run)?;
-            Ok(())
-        }
+        Cmd::Undo { run_id: None } => match ui::choose_run()? {
+            Some(run) => restore_review(run, false, true),
+            None => Ok(()),
+        },
+        Cmd::Undo { run_id: Some(id) } => restore_review(Run::load(&id)?, false, false),
+        Cmd::Purge { run_id } => restore_review(Run::load(&run_id)?, true, false),
     }
+}
+
+fn restore_review(mut run: Run, purge: bool, picked: bool) -> Result<()> {
+    show(&run)?;
+    if purge {
+        ensure!(
+            run.entries.iter().any(|e| e.item.kind == Kind::Worktree
+                && matches!(e.state, State::Done | State::PurgePending)),
+            "no quarantined worktrees"
+        );
+        say!(
+            "Permanent removal of eligible quarantined worktrees. Branch backups and archived registrations stay."
+        );
+    }
+    if picked {
+        confirm("undo")?;
+    } else {
+        let verb = if purge { "purge" } else { "undo" };
+        confirm(&format!("{verb} {}", run.id))?;
+    }
+    recovery::recover(&mut run, purge)?;
+    show(&run)
 }
 
 #[cfg(test)]

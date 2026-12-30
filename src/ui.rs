@@ -1,9 +1,18 @@
-use crate::scan::{Action, Item, Kind};
+use crate::{
+    recovery::{Run, State},
+    scan::{Action, Item, Kind},
+};
 use anyhow::{Result, ensure};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+        MouseButton, MouseEventKind,
+    },
+    execute,
+};
 use ratatui::{
     prelude::*,
-    widgets::{Block, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Borders, List, ListState, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
     collections::BTreeSet,
@@ -11,172 +20,352 @@ use std::{
     path::Path,
 };
 
-pub fn pick(items: &[Item]) -> Result<Vec<Item>> {
+const ACCENT: Color = Color::LightCyan;
+const TABS: [(Kind, &str); 3] = [
+    (Kind::Worktree, "Worktrees"),
+    (Kind::Branch, "Branches"),
+    (Kind::Stale, "Missing"),
+];
+
+pub enum Choice {
+    Cancel,
+    Undo(Run),
+    Review(Vec<Item>),
+}
+
+fn terminal<T>(run: impl FnOnce(&mut ratatui::DefaultTerminal) -> Result<T>) -> Result<T> {
     ensure!(
         io::stdout().is_terminal() && io::stdin().is_terminal(),
-        "interactive review requires a terminal"
+        "review requires a terminal"
     );
     let mut term = ratatui::try_init()?;
-    let choice = select(&mut term, items);
+    let result = execute!(io::stdout(), EnableMouseCapture)
+        .map_err(anyhow::Error::from)
+        .and_then(|_| run(&mut term));
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
-    choice
+    result
 }
-fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Vec<Item>> {
-    let kinds = [Kind::Worktree, Kind::Branch, Kind::Stale];
+
+pub fn pick(items: &[Item]) -> Result<Choice> {
+    terminal(|term| select(term, items))
+}
+
+pub fn choose_run() -> Result<Option<Run>> {
+    terminal(history)
+}
+
+fn name(item: &Item) -> &str {
+    if item.kind == Kind::Branch {
+        return &item.name;
+    }
+    Path::new(&item.name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&item.name)
+}
+
+pub(crate) fn reason(item: &Item) -> &str {
+    match item.reason.as_str() {
+        "ignored files will move, purge blocked" => "Ignored files move too. Purge blocked.",
+        "clean and integrated" => "Clean and merged",
+        "primary checkout" => "Main checkout",
+        "tracked or untracked changes" => "Local changes",
+        "locked worktree" => "Locked",
+        "integrated, backup required" => "Merged. Back up before deletion.",
+        "unmerged, individual confirmation required" => "Unmerged. Review separately.",
+        _ => &item.reason,
+    }
+}
+
+fn toggle(selected: &mut BTreeSet<usize>, index: usize, items: &[Item]) -> String {
+    let item = &items[index];
+    if !item.selectable() {
+        return reason(item).into();
+    }
+    if !selected.remove(&index) {
+        if !selected.is_empty()
+            && (item.action == Action::Unmerged
+                || selected
+                    .iter()
+                    .any(|&i| items[i].action == Action::Unmerged))
+        {
+            return "Review unmerged branches individually.".into();
+        }
+        selected.insert(index);
+    }
+    String::new()
+}
+
+fn highlight() -> Style {
+    Style::default().bg(Color::DarkGray).fg(Color::White).bold()
+}
+
+fn input() -> Result<Event> {
+    loop {
+        let event = event::read()?;
+        if !matches!(event, Event::Mouse(m) if matches!(m.kind,
+            MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)))
+        {
+            return Ok(event);
+        }
+    }
+}
+
+fn key(event: Event) -> Option<KeyCode> {
+    match event {
+        Event::Key(k) if k.kind != KeyEventKind::Release => {
+            if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+                Some(KeyCode::Char('\x03'))
+            } else {
+                Some(k.code)
+            }
+        }
+        Event::Mouse(m) if m.kind == MouseEventKind::ScrollUp => Some(KeyCode::Up),
+        Event::Mouse(m) if m.kind == MouseEventKind::ScrollDown => Some(KeyCode::Down),
+        _ => None,
+    }
+}
+
+fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice> {
+    let counts = TABS.map(|(kind, _)| items.iter().filter(|i| i.kind == kind).count());
+    let multi = items.windows(2).any(|w| w[0].repo != w[1].repo);
     let mut tab = 0;
     let mut query = String::new();
     let mut filter = false;
-    let mut selected = BTreeSet::<usize>::new();
+    let mut selected = BTreeSet::new();
     let mut state = TableState::default();
-    let mut pos: usize = 0;
+    let mut pos = 0usize;
     let mut note = String::new();
     loop {
+        let needle = query.to_lowercase();
         let mut visible: Vec<_> = items
             .iter()
             .enumerate()
             .filter(|(_, i)| {
-                i.kind == kinds[tab]
-                    && format!(
-                        "{} {} {} {}",
-                        i.name,
-                        i.repo.display(),
-                        i.branch.as_deref().unwrap_or_default(),
-                        i.reason
-                    )
-                    .to_lowercase()
-                    .contains(&query.to_lowercase())
+                i.kind == TABS[tab].0
+                    && (needle.is_empty()
+                        || format!(
+                            "{} {} {} {}",
+                            i.name,
+                            i.repo.display(),
+                            i.branch.as_deref().unwrap_or_default(),
+                            i.reason
+                        )
+                        .to_lowercase()
+                        .contains(&needle))
             })
             .collect();
         visible.sort_by_key(|(_, i)| (!i.selectable(), i.action == Action::Unmerged));
         pos = pos.min(visible.len().saturating_sub(1));
-        state.select(Some(pos));
-        let accent = Color::LightCyan;
-        let mut title = vec![Span::styled(" wb  ", Style::default().fg(accent).bold())];
-        for (n, k) in kinds.iter().enumerate() {
-            let style = if n == tab {
-                Style::default().bg(accent).fg(Color::Black)
-            } else {
-                Style::default()
-            };
-            let count = items.iter().filter(|i| i.kind == *k).count();
-            title.push(Span::styled(format!(" {k:?} {count} "), style));
-        }
-        title.push(Span::raw(format!(
-            "  {} selected   /{}",
-            selected.len(),
-            query
-        )));
-        let rows = visible.iter().map(|(idx, item)| {
-            let tag = if selected.contains(idx) {
-                "[x]"
-            } else if item.selectable() {
-                "[ ]"
-            } else {
-                " - "
-            };
-            let name = Path::new(&item.name)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let repo = item
-                .repo
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let color = if item.ignored || item.action == Action::Unmerged {
-                Color::Yellow
-            } else if item.selectable() {
-                Color::LightGreen
-            } else {
-                Color::Gray
-            };
-            let size = item
-                .size_bytes
-                .map(|b| format!("{:.1} MiB", b as f64 / 1048576.))
-                .unwrap_or_default();
-            Row::new([
-                tag.into(),
-                repo,
-                if item.kind == Kind::Branch {
-                    item.name.clone()
-                } else {
-                    name
-                },
-                format!("{:?}", item.action),
-                item.reason.clone(),
-                size,
-            ])
-            .fg(color)
-        });
-        let show_sizes = visible.iter().any(|(_, item)| item.size_bytes.is_some());
-        let table = Table::new(
-            rows,
-            [
-                Constraint::Length(3),
-                Constraint::Percentage(16),
-                Constraint::Percentage(24),
-                Constraint::Length(10),
-                Constraint::Fill(1),
-                Constraint::Length(if show_sizes { 10 } else { 0 }),
-            ],
-        )
-        .header(Row::new(["", "Repo", "Name", "Action", "Reason", "Size"]).bold())
-        .row_highlight_style(Style::default().bg(Color::DarkGray).bold());
-        let detail = visible
-            .get(pos)
-            .map(|(_, i)| {
-                format!(
-                    "{}   {}\n{}   {}   base {}   {}",
-                    i.repo.display(),
-                    i.name,
-                    i.branch.as_deref().unwrap_or("detached"),
-                    i.oid.get(..10).unwrap_or("-"),
-                    i.base,
-                    i.reason
-                )
-            })
-            .unwrap_or_else(|| "No matches".into());
-        let help = if filter {
-            "Type to filter · Enter finish · Esc clear".to_string()
-        } else {
-            format!(
-                "Tab view  ↑↓ move  Space select  / filter  h history  Enter review  q quit\n{note}"
-            )
-        };
+        state.select((!visible.is_empty()).then_some(pos));
+        let mut tabs = [Rect::default(); 3];
+        let mut body = Rect::default();
         term.draw(|f| {
-            let areas = Layout::vertical([
-                Constraint::Length(2),
-                Constraint::Min(2),
-                Constraint::Length(5),
-                Constraint::Length(2),
+            let area = f.area().inner(Margin {
+                horizontal: 1,
+                vertical: 0,
+            });
+            let narrow = area.width < 68;
+            let short = area.height < 13;
+            let [heading, bar, list, detail, footer] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(if short { 1 } else { 2 }),
+                Constraint::Min(1),
+                Constraint::Length(if short { 2 } else { 4 }),
+                Constraint::Length(if narrow { 2 } else { 1 }),
             ])
-            .split(f.area());
-            f.render_widget(Paragraph::new(Line::from(title)), areas[0]);
-            f.render_stateful_widget(table, areas[1], &mut state);
+            .areas(area);
+            let heading_text = if filter || !query.is_empty() {
+                format!("/ {query}")
+            } else if multi {
+                "All projects".into()
+            } else {
+                items
+                    .first()
+                    .and_then(|i| i.repo.file_name())
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let [left, right] =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Length(13)]).areas(heading);
             f.render_widget(
-                Paragraph::new(detail)
-                    .wrap(Wrap { trim: false })
-                    .block(Block::bordered().title(" Details ")),
-                areas[2],
+                Line::from(vec!["wb  ".fg(ACCENT).bold(), heading_text.bold()]),
+                left,
             );
-            f.render_widget(Paragraph::new(help).fg(accent), areas[3]);
+            f.render_widget(
+                Line::from(format!("{} selected", selected.len()))
+                    .right_aligned()
+                    .fg(ACCENT),
+                right,
+            );
+            let mut x = bar.x;
+            for (n, (_, label)) in TABS.iter().enumerate() {
+                let text = if area.width < 40 {
+                    format!(" {label} ")
+                } else {
+                    format!(" {label} {} ", counts[n])
+                };
+                let w = (text.len() as u16).min(bar.right().saturating_sub(x));
+                let rect = Rect::new(x, bar.y, w, bar.height.min(1));
+                tabs[n] = rect;
+                let style = if tab == n {
+                    Style::default().bg(ACCENT).fg(Color::Black).bold()
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                f.render_widget(Line::styled(text, style), rect);
+                x += w;
+            }
+            let rows = visible.iter().map(|(idx, item)| {
+                let marker = if selected.contains(idx) {
+                    "[x]"
+                } else if item.selectable() {
+                    "[ ]"
+                } else {
+                    " - "
+                };
+                let mut label = name(item).to_owned();
+                if multi && let Some(repo) = item.repo.file_name() {
+                    label = format!("{}/{}", repo.to_string_lossy(), label);
+                }
+                let color = if item.ignored || item.action == Action::Unmerged {
+                    Color::Yellow
+                } else if item.selectable() {
+                    Color::LightGreen
+                } else {
+                    Color::Gray
+                };
+                let size = item
+                    .size_bytes
+                    .map(|n| format!("{:.1} MiB", n as f64 / 1048576.))
+                    .unwrap_or_default();
+                Row::new([
+                    marker.to_string(),
+                    label,
+                    format!("{:?}", item.action),
+                    reason(item).to_owned(),
+                    size,
+                ])
+                .fg(color)
+            });
+            let sizes = !narrow && visible.iter().any(|(_, i)| i.size_bytes.is_some());
+            let mut table = Table::new(
+                rows,
+                [
+                    Constraint::Length(3),
+                    if narrow {
+                        Constraint::Fill(1)
+                    } else {
+                        Constraint::Percentage(28)
+                    },
+                    Constraint::Length(9),
+                    if narrow {
+                        Constraint::Length(0)
+                    } else {
+                        Constraint::Fill(1)
+                    },
+                    Constraint::Length(if sizes { 10 } else { 0 }),
+                ],
+            )
+            .highlight_symbol("> ")
+            .row_highlight_style(highlight());
+            body = list;
+            if !short {
+                table = table.header(Row::new(["", "Name", "Action", "Reason", "Size"]).bold());
+                body.y += 1;
+                body.height = body.height.saturating_sub(1);
+            }
+            f.render_stateful_widget(table, list, &mut state);
+            if visible.is_empty() {
+                let msg = if !query.is_empty() {
+                    "No matches"
+                } else {
+                    "No entries here"
+                };
+                f.render_widget(Line::from(msg).fg(Color::Gray), body);
+            }
+            if let Some((_, i)) = visible.get(pos) {
+                let warning = if note.is_empty() { reason(i) } else { &note };
+                let mut lines = vec![Line::from(warning).fg(
+                    if i.ignored || !note.is_empty() || i.action == Action::Unmerged {
+                        Color::Yellow
+                    } else {
+                        ACCENT
+                    },
+                )];
+                if !short {
+                    lines.push(Line::from(if i.kind == Kind::Branch {
+                        format!("{}  /  {}", i.repo.display(), i.name)
+                    } else {
+                        i.name.clone()
+                    }));
+                }
+                lines.push(
+                    Line::from(format!(
+                        "{}  {}  ·  base {}",
+                        i.branch.as_deref().unwrap_or("detached"),
+                        i.oid.get(..10).unwrap_or("-"),
+                        i.base
+                    ))
+                    .fg(Color::Gray),
+                );
+                let mut info = Paragraph::new(lines).wrap(Wrap { trim: false });
+                if !short {
+                    info = info.block(
+                        Block::default()
+                            .borders(Borders::TOP)
+                            .border_style(Style::default().fg(Color::DarkGray)),
+                    );
+                }
+                f.render_widget(info, detail);
+            }
+            let help = if filter {
+                "Type to filter   Enter done   Esc clear"
+            } else if narrow {
+                "Space select  Enter review\nTab view  / find  h undo  q quit"
+            } else if area.width < 90 {
+                "Tab view  Space select  / find  h undo  Enter review  q quit"
+            } else {
+                "↑↓ move   Tab view   Space select   / filter   h history   Enter review   q quit"
+            };
+            f.render_widget(Paragraph::new(help).fg(ACCENT), footer);
         })?;
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
-        if key.kind == KeyEventKind::Release {
-            continue;
+        let event = input()?;
+        if let Event::Mouse(m) = event {
+            if m.kind == MouseEventKind::Down(MouseButton::Left) && !filter {
+                let point = Position::new(m.column, m.row);
+                if let Some(n) = tabs.iter().position(|r| r.contains(point)) {
+                    tab = n;
+                    pos = 0;
+                    query.clear();
+                    note.clear();
+                } else if body.contains(point) {
+                    let row = state.offset() + usize::from(m.row - body.y);
+                    if let Some((idx, _)) = visible.get(row) {
+                        pos = row;
+                        note = toggle(&mut selected, *idx, items);
+                    }
+                }
+                continue;
+            }
+            if !matches!(
+                m.kind,
+                MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+            ) {
+                continue;
+            }
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            return Ok(vec![]);
+        let Some(code) = key(event) else { continue };
+        if code == KeyCode::Char('\x03') {
+            return Ok(Choice::Cancel);
         }
         if filter {
-            match key.code {
+            match code {
                 KeyCode::Esc => {
                     query.clear();
-                    filter = false
+                    filter = false;
                 }
                 KeyCode::Enter => filter = false,
                 KeyCode::Char(c) => query.push(c),
@@ -189,85 +378,141 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Vec<Ite
             continue;
         }
         note.clear();
-        match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => return Ok(vec![]),
-            KeyCode::Tab | KeyCode::Right => {
-                tab = (tab + 1) % 3;
+        match code {
+            KeyCode::Char('q') | KeyCode::Esc => return Ok(Choice::Cancel),
+            KeyCode::Tab | KeyCode::Right | KeyCode::BackTab | KeyCode::Left => {
+                let delta = if matches!(code, KeyCode::Left | KeyCode::BackTab) {
+                    2
+                } else {
+                    1
+                };
+                tab = (tab + delta) % 3;
                 pos = 0;
-                query.clear()
+                query.clear();
             }
-            KeyCode::BackTab | KeyCode::Left => {
-                tab = (tab + 2) % 3;
-                pos = 0;
-                query.clear()
+            KeyCode::Char('h') => {
+                if let Some(run) = history(term)? {
+                    return Ok(Choice::Undo(run));
+                }
             }
-            KeyCode::Char('h') => history(term)?,
             KeyCode::Char('/') => filter = true,
             KeyCode::Up | KeyCode::Char('k') => pos = pos.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => pos += 1,
             KeyCode::Char(' ') => {
-                if let Some(&(idx, i)) = visible.get(pos) {
-                    if !i.selectable() {
-                        note = i.reason.clone();
-                    } else if !selected.remove(&idx) {
-                        if !selected.is_empty()
-                            && (i.action == Action::Unmerged
-                                || selected
-                                    .iter()
-                                    .any(|&n| items[n].action == Action::Unmerged))
-                        {
-                            note = "Review unmerged branches individually.".into()
-                        } else {
-                            selected.insert(idx);
-                        }
-                    }
+                if let Some(&(idx, _)) = visible.get(pos) {
+                    note = toggle(&mut selected, idx, items);
                 }
             }
             KeyCode::Enter if !selected.is_empty() => {
-                return Ok(selected.iter().map(|i| items[*i].clone()).collect());
+                return Ok(Choice::Review(
+                    selected.iter().map(|i| items[*i].clone()).collect(),
+                ));
             }
-            KeyCode::Enter => note = "Select at least one entry with Space.".into(),
+            KeyCode::Enter => note = "Select an item with Space first.".into(),
             _ => (),
         }
     }
 }
 
-fn history(term: &mut ratatui::DefaultTerminal) -> Result<()> {
-    let mut lines = vec![];
-    for run in crate::recovery::Run::history()? {
-        lines.push(Line::from(format!("wb undo {}", run.id)).fg(Color::LightCyan));
-        for entry in run.entries {
-            lines.push(Line::from(format!(
-                "  {:?}  {:?}  {}   {}",
-                entry.state,
-                entry.item.action,
-                entry.item.repo.display(),
-                entry.item.name
-            )));
-        }
-    }
-    if lines.is_empty() {
-        lines.push(Line::from("No previous runs."));
-    }
-    let mut top = 0;
+fn pending(run: &Run) -> usize {
+    run.entries
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.state,
+                State::Done | State::Pending | State::UndoPending | State::PurgePending
+            )
+        })
+        .count()
+}
+
+fn history(term: &mut ratatui::DefaultTerminal) -> Result<Option<Run>> {
+    let mut runs = Run::history()?;
+    runs.sort_by_key(|run| pending(run) == 0);
+    let mut state = ListState::default().with_selected((!runs.is_empty()).then_some(0));
+    let mut pos = 0usize;
     loop {
+        let current = runs.get(pos);
+        let mut list_area = Rect::default();
         term.draw(|f| {
-            let area = f.area();
-            let block = Block::bordered().title(" Recovery history · ↑↓ scroll · Esc back ");
-            let rows = lines
-                .iter()
-                .skip(top)
-                .take(area.height as usize)
-                .cloned()
-                .collect::<Vec<_>>();
-            f.render_widget(Paragraph::new(rows).block(block), area);
-        })?;
-        if let Event::Key(k) = event::read()? {
-            match k.code {
-                KeyCode::Up | KeyCode::Char('k') => top = top.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => top = (top + 1).min(lines.len() - 1),
-                _ => return Ok(()),
+            let [header, list, info, footer] = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Min(1),
+                Constraint::Length(3),
+                Constraint::Length(1),
+            ])
+            .areas(f.area().inner(Margin {
+                horizontal: 1,
+                vertical: 0,
+            }));
+            list_area = list;
+            f.render_widget(
+                Line::from("wb  /  Recovery history").fg(ACCENT).bold(),
+                header,
+            );
+            if runs.is_empty() {
+                f.render_widget(Line::from("No previous runs."), list);
+            } else {
+                let lines = runs.iter().map(|run| {
+                    let pending = pending(run);
+                    let label = run
+                        .entries
+                        .first()
+                        .map(|e| format!("{:?}  {}", e.item.action, name(&e.item)))
+                        .unwrap_or_default();
+                    let count = if pending > 0 {
+                        format!("{pending} to review")
+                    } else {
+                        "Finished".into()
+                    };
+                    Line::from(format!("{count:<13}  {label:<25}  {}", run.id))
+                });
+                f.render_stateful_widget(
+                    List::new(lines)
+                        .highlight_symbol("> ")
+                        .highlight_style(highlight()),
+                    list,
+                    &mut state,
+                );
             }
+            if let Some(run) = current {
+                let path = run
+                    .entries
+                    .first()
+                    .map(|e| e.item.repo.display().to_string())
+                    .unwrap_or_default();
+                f.render_widget(
+                    Paragraph::new(format!(
+                        "{}\n{}\nReview every change before restoring this run.",
+                        run.id, path
+                    )),
+                    info,
+                );
+            }
+            f.render_widget(
+                Line::from("↑↓ move   Enter review   Esc back").fg(ACCENT),
+                footer,
+            );
+        })?;
+        let event = input()?;
+        if let Event::Mouse(m) = event
+            && m.kind == MouseEventKind::Down(MouseButton::Left)
+            && list_area.contains(Position::new(m.column, m.row))
+        {
+            pos = (state.offset() + usize::from(m.row - list_area.y))
+                .min(runs.len().saturating_sub(1));
         }
+        match key(event) {
+            Some(KeyCode::Esc | KeyCode::Char('q' | 'h' | '\x03')) => return Ok(None),
+            Some(KeyCode::Up | KeyCode::Char('k')) => pos = pos.saturating_sub(1),
+            Some(KeyCode::Down | KeyCode::Char('j')) => {
+                pos = (pos + 1).min(runs.len().saturating_sub(1))
+            }
+            Some(KeyCode::Enter) if current.is_some_and(|r| pending(r) > 0) => {
+                return Ok(runs.into_iter().nth(pos));
+            }
+            _ => {}
+        }
+        state.select((!runs.is_empty()).then_some(pos));
     }
 }

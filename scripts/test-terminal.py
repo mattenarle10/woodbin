@@ -91,10 +91,21 @@ with tempfile.TemporaryDirectory() as temp:
     terminal([], [(b"Space", b"\x03")])
     terminal([], [(b"Space", b"/"), (b"filter", b"missing\r"), (b"No matches", b"q")])
     terminal([], [(b"wb", (30, 120)), (b"Space", b"q")], size=(9, 36))
+    # SGR mouse coordinates start at one. Select and cancel via the first row.
+    terminal(["."], [(b"Space", b"\x1b[<0;9;5M\x1b[<0;9;5m"), (b"[x]", b"\r"),
+                     (b"Type apply 1", b"\r")], code=1)
+    terminal([], [(b"Worktrees", b"\x1b[<0;18;2M\x1b[<0;18;2m"), (b"checked out", b"q")])
+    terminal(["undo"], [(b"No previous runs", b"q")])
     assert tree.is_dir() and not (root / "state").exists()
     terminal(["clean"], [(b"Space", b" \r"), (b"Type apply 1", b"apply 1\r")])
     assert not tree.exists()
     run = json.loads(subprocess.check_output([wb, "history", "--json"], cwd=repo, env=env))[0]
+    terminal(["undo"], [(b"to review", b"\r"), (b"Type undo", b"\r")], code=1)
+    assert not tree.exists()
     terminal(["undo", run["id"]], [(b"Type undo", ("undo " + run["id"] + "\r").encode())])
     assert tree.is_dir()
-    print("PASS: quit, history, empty confirmation, Ctrl-C, filter, resize, quarantine, undo")
+    terminal(["."], [(b"Space", b" \r"), (b"Type apply 1", b"apply 1\r")])
+    assert not tree.exists()
+    terminal(["undo"], [(b"to review", b"\r"), (b"Type undo", b"undo\r")])
+    assert tree.is_dir()
+    print("PASS: keyboard, mouse, filter, resize, cancellation, move, undo picker and explicit ID")

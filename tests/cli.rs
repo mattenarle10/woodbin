@@ -190,3 +190,31 @@ fn scripts_cannot_apply_or_confirm_by_pipe() {
     assert!(!d.path().join("state").exists());
     git(d.path(), &["show-ref", "--verify", "refs/heads/done"]);
 }
+
+#[test]
+fn shortcuts_keep_pipes_read_only_and_allow_command_named_paths() {
+    let repo = fixture();
+    let root = tempdir().unwrap();
+    let path = root.path().join("undo");
+    fs::rename(repo.path(), &path).unwrap();
+    let cmd = |args: &[&str]| {
+        let mut command = Command::new(cargo_bin("wb"));
+        command
+            .current_dir(root.path())
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .args(args);
+        command
+    };
+    let short = cmd(&["--quick", "--json", "--", "undo"]).assert().success();
+    let explicit = cmd(&["scan", "--quick", "--json", "undo"])
+        .assert()
+        .success();
+    assert_eq!(short.get_output().stdout, explicit.get_output().stdout);
+    let piped = cmd(&["./undo"]).write_stdin("apply 1\n").assert().success();
+    assert!(String::from_utf8_lossy(&piped.get_output().stdout).contains("1 repository"));
+    cmd(&["undo"]).write_stdin("undo\n").assert().failure();
+    cmd(&["purge"]).assert().code(2);
+    cmd(&["--quick", "--github"]).assert().code(2);
+    assert!(!root.path().join("state").exists());
+    git(&path, &["show-ref", "--verify", "refs/heads/done"]);
+}
