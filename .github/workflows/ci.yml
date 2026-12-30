@@ -1,0 +1,22 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: git --version && lsof -v && rustc --version
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cmp .agents/skills/woodbin/SKILL.md .claude/skills/woodbin/SKILL.md
+      - run: cargo build --locked --release
+      - run: python3 scripts/test-terminal.py
+      - run: python3 scripts/bench.py --profile smoke --runs 1 --full
