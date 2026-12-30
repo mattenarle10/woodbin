@@ -1,0 +1,62 @@
+name: Stress and recovery
+on:
+  schedule:
+    - cron: '15 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      extreme:
+        type: boolean
+        description: Run 5000 entries on a dedicated runner
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: woodbin-stress
+  cancel-in-progress: false
+jobs:
+  soak:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      PROPTEST_CASES: '2048'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo test --release --locked
+      - run: cargo test --release --locked --lib -- --ignored
+      - run: cargo build --release --locked
+      - run: python3 scripts/test-terminal.py
+      - run: cargo bench --locked --bench inventory
+      - run: python3 scripts/bench.py --full --runs 30 --output target/qa/reference
+      - run: python3 scripts/bench.py --profile normal --full --runs 30 --output target/qa/normal
+      - run: python3 scripts/bench.py --profile heavy --full --runs 30 --output target/qa/heavy
+      - run: python3 scripts/bench.py --profile stress --full --runs 30 --output target/qa/stress
+      - shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/soak.py --seconds 1800 | tee target/qa/soak.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: qa-${{ runner.os }}-${{ runner.arch }}
+          path: target/qa/
+          if-no-files-found: warn
+  extreme:
+    if: github.event_name == 'workflow_dispatch' && inputs.extreme && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, woodbin-stress]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked
+      - run: python3 scripts/bench.py --profile extreme --full --runs 30 --output target/qa/extreme
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extreme
+          path: target/qa/extreme.*
