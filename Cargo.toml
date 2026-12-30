@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2024"
 description = "Inspect Git worktrees, quarantine checkouts and recover local branches"
 license = "MIT"
+repository = "https://github.com/mattenarle10/woodbin"
 keywords = ["git", "worktree", "cleanup", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 
