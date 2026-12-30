@@ -26,7 +26,8 @@ MEDIA = Path("docs/media")
 COLS, ROWS = 96, 17
 FPS = 10
 MINT, FG, DIM, BG = "#66ebc1", "#f1f5fb", "#96a8bf", "#101924"
-COLORS = {"000000": "#08151b", "00ffff": "#7dd9ff", "ffff00": "#ffcc79",
+COLORS = {"cdcd00": "#ffcc79", "ff0000": "#ff9292", "ff00ff": "#d597fc",
+          "000000": "#08151b", "00ffff": "#7dd9ff", "ffff00": "#ffcc79",
           "7f7f7f": "#344154", "e5e5e5": "#c0cede", "00ff00": MINT, "green": MINT, "brightgreen": MINT, "cyan": "#7dd9ff",
           "brightcyan": "#7dd9ff", "yellow": "#ffcc79", "brightyellow": "#ffcc79",
           "black": "#08151b", "white": FG, "brightblack": "#344154",
@@ -62,7 +63,12 @@ def render(screen, step, title, key, hint):
                 color = COLORS.get(cell.fg, FG)
                 if lines[y].startswith("$ ") or "This ignored file came back" in lines[y]:
                     color = MINT
-                draw.text((px, py + 21), cell.data, color, font=MONO[cell.bold], anchor="ls")
+                if cell.data in ("█", "▀", "▄"):
+                    top = py + (14 if cell.data == "▄" else 0)
+                    bottom = py + (13 if cell.data == "▀" else 27)
+                    draw.rectangle((px, top, px + CELL - 1, bottom), color)
+                else:
+                    draw.text((px, py + 21), cell.data, color, font=MONO[cell.bold], anchor="ls")
     if not screen.cursor.hidden:
         x, y = origin + screen.cursor.x * CELL, 118 + screen.cursor.y * 28
         draw.rectangle((x, y+2, x+2, y+24), MINT)
@@ -145,17 +151,17 @@ def record(base, video):
         enter("wb")
         wait_for("Space select")
         assert "Locked" in "\n".join(screen.display)
-        assert "Purge blocked" in "\n".join(screen.display[3:8])
+        assert "Purge blocked" in "\n".join(screen.display[3:12])
         hold(24)
         caption = (2, "Move landing with its ignored files", "Space", "Select landing. Leave search and sync alone.")
         os.write(master, b" ")
         wait_for("[x]")
         hold(25)
         os.write(master, b"\r")
-        wait_for("Type apply 1")
-        caption = (2, "Check the path", "Enter", "Review the move, then type apply 1.")
-        hold(14)
-        enter("apply 1", 2)
+        wait_for("Move 1 worktree")
+        caption = (2, "Check the path", "Enter", "Check the path. Press Enter to move the worktree.")
+        hold(23)
+        os.write(master, b"\r")
         wait_for("Run wb undo")
         assert not proof.parent.parent.exists()
         run = json.loads(subprocess.check_output([BIN / "wb", "history", "--json"], env=env, cwd=repo))[0]
@@ -167,10 +173,10 @@ def record(base, video):
         assert run["id"] in "\n".join(screen.display)
         hold(20)
         os.write(master, b"\r")
-        wait_for("Type undo")
-        caption = (3, "Restore landing", "undo", "Check the saved path and confirm.")
-        hold(14)
-        enter("undo")
+        wait_for("Undo run")
+        caption = (3, "Restore landing", "Enter", "Check both paths. Press Enter to restore.")
+        hold(20)
+        os.write(master, b"\r")
         wait_for("Undone")
         hold(10)
         assert proof.read_text().startswith("This ignored")

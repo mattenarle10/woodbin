@@ -4,10 +4,10 @@
 
 - [x] Scan several projects offline. Export JSON or Markdown.
 - [x] Pick branches and worktrees with the mouse or keyboard. Leave every item unchecked at startup.
-- [x] Quarantine clean checkouts. Block purge while ignored files remain.
+- [x] Move checkouts with edits after a warning. Block purge for those moves and while ignored files remain.
 - [x] Test branch recovery in an empty repo before deleting a ref. Review each unmerged branch separately.
 - [x] Recheck the selection after confirmation. Choose a run from history and review it before undo.
-- [x] Run the same CLI from Codex and Claude Code.
+- [x] Install both agent skills with `wb skills install`.
 
 ## Before 1.0
 

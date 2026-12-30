@@ -23,7 +23,7 @@ For a local Linux check with Docker, build the image with an empty context. The 
 docker build -t woodbin-local-qa:0.2 - < scripts/qa.Dockerfile
 mkdir -p target/qa/linux/.cargo
 cargo vendor --locked target/qa/linux/vendor | sed 's|^directory = .*|directory = "vendor"|' > target/qa/linux/.cargo/config.toml
-cp -R Cargo.toml Cargo.lock src tests benches scripts target/qa/linux/
+cp -R Cargo.toml Cargo.lock src tests benches scripts .agents .claude target/qa/linux/
 docker run --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges \
   --mount "type=bind,src=$PWD/target/qa/linux,dst=/input,readonly" woodbin-local-qa:0.2
 ```
@@ -41,7 +41,7 @@ Woodbin caps output from each child process at 64 MiB. It waits up to 15 seconds
 1. Linux and Intel macOS run formatting, Clippy, all Rust tests, a terminal session, and a mixed scan. Each runner tests the two commands from its native archive. The Mac runner also builds for Apple Silicon and checks both binaries with `lipo`.
 2. On `main` and version tags, the dependency audit must pass before packaging can finish. Pull requests can run tests without release permissions.
 3. The candidate job checks the archive names, SHA-256 digests, executable permissions, and source files. GitHub records [build provenance](https://github.com/actions/attest). The combined artifact is named `woodbin-COMMIT_SHA`.
-4. Only a pushed tag matching the Cargo version, such as `v0.2.0`, can create a draft release. Review the artifacts before publishing. A normal push to `main` creates no tag or release.
+4. Only a pushed tag matching the Cargo version, such as `v0.2.1`, can create a draft release. Review the artifacts before publishing. A normal push to `main` creates no tag or release.
 
 ### Verify a candidate
 

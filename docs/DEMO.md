@@ -2,7 +2,7 @@
 
 [Watch the 19-second recording](media/woodbin.mp4) · [Animated preview](media/woodbin.gif) · [Recovery guide](RECOVERY.md)
 
-Only `landing` can move. The other linked worktrees have an unfinished edit (`search`) and a Git lock (`sync`). After undo, the demo prints the contents of an ignored file from `landing`.
+The demo moves `landing` and leaves `search` with its unfinished edit. A Git lock protects `sync`. After undo, the demo prints the contents of an ignored file from `landing`.
 
 ## 1. Make a disposable project
 
@@ -35,7 +35,7 @@ wb scan "$demo/notes"
 | --- | --- | --- |
 | notes | Keep | Primary checkout |
 | landing | Move | The tip matches `main`. One file is ignored. Purge stays blocked. |
-| search | Keep | Tracked edit |
+| search | Move ! | One tracked edit. Leave this row unchecked. |
 | sync | Keep | Git lock |
 
 If the result differs, read the reason before you continue. A shell with its working directory inside a checkout can keep it active.
@@ -48,14 +48,14 @@ wb "$demo/notes"
 
 1. Click `landing` or highlight it and press `Space`.
 2. Press `Enter`. Check that the only selected path ends in `/landing` inside the demo directory.
-3. Type `apply 1` to confirm. Save the recovery ID from the terminal.
+3. Choose **Move 1 worktree** with `Enter`. Save the recovery ID from the terminal.
 
 The checkout now lives under `.woodbin` beside its original location. This move frees zero bytes.
 
 ## 4. Undo the move
 
 1. Run `wb undo` and choose the run from step 3.
-2. Press `Enter` to check the original and stored paths. Type `undo` to restore the checkout.
+2. Press `Enter` to check the original and stored paths. Press `Enter` again on **Undo run** to restore the checkout.
 3. Check the files and the Git lock.
 
 ```sh

@@ -1,6 +1,6 @@
 # Recover a Woodbin run
 
-Run `wb undo` to choose a run. Press `Enter` to review the changes. Check every path before you type `undo`, since a run can span several repos.
+Run `wb undo` to choose a run. Press `Enter` to review the changes. Check every path before you choose **Undo run**. One run can span several repos.
 
 If you already have the ID, use `wb undo RUN_ID` and type the full confirmation. Permanent removal always requires the ID.
 
@@ -13,7 +13,7 @@ If you already have the ID, use `wb undo RUN_ID` and type the full confirmation.
 | Delete or Unmerged | A verified Git bundle for the selected branches in that repo | Restores the original tip under the original name if free |
 | Purge | The journal, branch backups, and archived registrations | Skips permanently removed checkouts |
 
-**Never purge a checkout you still need.** Undo cannot bring its files back after a successful purge. Ignored files block purge. Quarantined files still take up disk space.
+**Never purge a checkout you still need.** Undo cannot bring its files back after a successful purge. Ignored files block purge. If you moved a checkout with edits, Woodbin blocks purge for that run even if you later clean the checkout. Restore it first. Quarantined files still take up disk space.
 
 ## If cleanup stops halfway
 
