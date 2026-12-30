@@ -47,7 +47,7 @@ wb "$demo/notes"
 ```
 
 1. Click `landing` or highlight it and press `Space`.
-2. Press `Enter`. Check that the only selected path ends in `/landing` inside the demo directory.
+2. Press `M`. Check that the only selected path ends in `/landing` inside the demo directory.
 3. Choose **Move 1 worktree** with `Enter`. Save the recovery ID from the terminal.
 
 The checkout now lives under `.woodbin` beside its original location. This move frees zero bytes.

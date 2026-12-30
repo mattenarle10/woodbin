@@ -2,7 +2,7 @@
 
 Run `wb undo` to choose a run. Press `Enter` to review the changes. Check every path before you choose **Undo run**. One run can span several repos.
 
-If you already have the ID, use `wb undo RUN_ID` and type the full confirmation. Permanent removal always requires the ID.
+If you already have the ID, use `wb undo RUN_ID` and type the full confirmation. Use `wb purge RUN_ID` to permanently remove eligible worktrees from an earlier move.
 
 ## Which data can I recover?
 
@@ -10,8 +10,8 @@ If you already have the ID, use `wb undo RUN_ID` and type the full confirmation.
 | --- | --- | --- |
 | Move | A registered checkout under a sibling `.woodbin` folder | Moves it back if the original path is free |
 | Archive | The registration and index under the shared Git directory | Restores the registration. Missing working files stay missing. |
-| Delete or Unmerged | A verified Git bundle for the selected branches in that repo | Restores the original tip under the original name if free |
-| Purge | The journal, branch backups, and archived registrations | Skips permanently removed checkouts |
+| Delete branch | A verified Git bundle for the selected branches in that repo | Restores the original tip under the original name if free |
+| Delete worktree or purge | The journal, branch backups, and archived registrations | Skips permanently removed checkouts |
 
 **Never purge a checkout you still need.** Undo cannot bring its files back after a successful purge. Ignored files block purge. If you moved a checkout with edits, Woodbin blocks purge for that run even if you later clean the checkout. Restore it first. Moved files still take up disk space.
 
