@@ -3,6 +3,7 @@
 # dependencies = ["pyte==0.8.2", "pillow==13.0.0", "imageio-ffmpeg==0.8.2"]
 # ///
 """Record the real CLI in a disposable Git repo. Run from the project root on macOS."""
+import argparse
 import codecs
 import fcntl
 import json
@@ -16,77 +17,80 @@ import tempfile
 import termios
 import time
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import imageio_ffmpeg
 import pyte
 from workload import isolated
 
 BIN = Path("target/release").resolve()
 MEDIA = Path("docs/media")
-COLS, ROWS = 96, 17
+COLS, ROWS = 72, 15
 FPS = 10
-MINT, FG, DIM, BG = "#66ebc1", "#f1f5fb", "#96a8bf", "#101924"
-COLORS = {"cdcd00": "#ffcc79", "ff0000": "#ff9292", "ff00ff": "#d597fc",
-          "000000": "#08151b", "00ffff": "#7dd9ff", "ffff00": "#ffcc79",
-          "7f7f7f": "#344154", "e5e5e5": "#c0cede", "00ff00": MINT, "green": MINT, "brightgreen": MINT, "cyan": "#7dd9ff",
-          "brightcyan": "#7dd9ff", "yellow": "#ffcc79", "brightyellow": "#ffcc79",
-          "black": "#08151b", "white": FG, "brightblack": "#344154",
-          "brown": "#ffcc79", "red": "#ff9292"}
-
-
-def font(size, bold=False):
-    return ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", size, index=int(bold))
-
-
-MONO = [font(20, b) for b in [False, True]]
-TITLE = font(27, True)
-LABEL = font(20, True)
+SIZE = (1600, 960)
+BG, FG, MINT = "#191b20", "#f4f4f1", "#84e1bc"
+COLORS = {
+    "000000": BG, "black": BG, "ffffff": FG, "white": FG,
+    "7f7f7f": "#3b424c", "brightblack": "#3b424c",
+    "e5e5e5": "#bac1cc", "cdcd00": "#ffcb80", "brown": "#ffcb80",
+    "ffff00": "#ffcb80", "yellow": "#ffcb80", "ff0000": "#ff8887",
+    "00ffff": MINT, "brightcyan": MINT, "00ff00": MINT, "brightgreen": MINT,
+}
+MONO = [ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", 33, index=i) for i in (0, 1)]
+LABEL = ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", 26)
 CELL = round(MONO[0].getlength("M"))
 
 
-def render(screen, step, title, key, hint):
-    frame = Image.new("RGB", (1280, 720), "#080f19")
+def terminal():
+    canvas = Image.new("RGB", SIZE, "#b4d4c3")
+    shade = Image.new("L", SIZE)
+    ImageDraw.Draw(shade).rounded_rectangle((60, 78, 1540, 930), 32, 116)
+    canvas.paste("#17362d", mask=shade.filter(ImageFilter.GaussianBlur(28)),
+                 box=(0, 0, *SIZE))
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((48, 46, 1552, 906), 26, BG, "#303634", 2)
+    for x, color in zip((94, 133, 172), ("#ff605c", "#ffbd44", "#00ca4e")):
+        draw.ellipse((x - 12, 80, x + 12, 104), color)
+    draw.text((800, 91), "woodbin  /  notes", "#bdc5ca", font=LABEL, anchor="mm")
+    draw.line((50, 136, 1550, 136), fill="#36393e", width=2)
+    return canvas
+
+
+CHROME = terminal()
+
+
+def render(screen, key):
+    frame = CHROME.copy()
     draw = ImageDraw.Draw(frame)
-    draw.text((48, 54), "woodbin", MINT, font=TITLE, anchor="lm")
-    draw.text((194, 54), "/", DIM, font=TITLE, anchor="lm")
-    draw.text((236, 54), title, FG, font=TITLE, anchor="lm")
-    draw.text((1232, 54), f"{step} / 4", DIM, font=LABEL, anchor="rm")
-    draw.rounded_rectangle((36, 104, 1244, 608), 14, BG, "#263547", 2)
-    lines = screen.display
-    origin = (1280 - COLS * CELL) // 2
-    for y in range(ROWS):
-        for x, cell in screen.buffer[y].items():
-            px, py = origin + x * CELL, 118 + y * 28
+    if key:
+        width = round(LABEL.getlength(key)) + 40
+        draw.rounded_rectangle((1512 - width, 67, 1512, 115), 10, "#30363b", "#4b5458", 2)
+        draw.text((1492, 90), key, FG, font=LABEL, anchor="rm")
+    for row, line in enumerate(screen.display):
+        y = 162 + row * 48
+        for col, cell in screen.buffer[row].items():
+            x = (SIZE[0] - COLS * CELL) // 2 + col * CELL
             if cell.bg != "default":
-                draw.rectangle((px, py, px + CELL - 1, py + 27), COLORS.get(cell.bg, "#344154"))
-            if cell.data.strip():
-                color = COLORS.get(cell.fg, FG)
-                if lines[y].startswith("$ ") or "This ignored file came back" in lines[y]:
-                    color = MINT
-                if cell.data in ("█", "▀", "▄"):
-                    top = py + (14 if cell.data == "▄" else 0)
-                    bottom = py + (13 if cell.data == "▀" else 27)
-                    draw.rectangle((px, top, px + CELL - 1, bottom), color)
-                else:
-                    draw.text((px, py + 21), cell.data, color, font=MONO[cell.bold], anchor="ls")
-    if not screen.cursor.hidden:
-        x, y = origin + screen.cursor.x * CELL, 118 + screen.cursor.y * 28
-        draw.rectangle((x, y+2, x+2, y+24), MINT)
-    right = 82 + round(LABEL.getlength(key))
-    draw.rounded_rectangle((48, 641, right, 685), 7, "#173632", "#32655b")
-    draw.text((65, 662), key, MINT, font=LABEL, anchor="lm")
-    draw.text((right + 24, 662), hint, FG, font=MONO[0], anchor="lm")
+                draw.rectangle((x, y, x + CELL - 1, y + 47), COLORS.get(cell.bg, "#3b424c"))
+            if not cell.data.strip():
+                continue
+            fg = COLORS.get(cell.fg, FG)
+            if line.startswith(("❯", "Ship the landing", "  Undone")):
+                fg = MINT
+            if cell.data == "─":
+                draw.line((x, y + 24, x + CELL, y + 24), fill="#454b51", width=2)
+            else:
+                draw.text((x, y + 35), cell.data, fg, font=MONO[cell.bold], anchor="ls")
     return frame
 
 
-def record(base, video):
+def fixture(base):
     repo = base / "notes"
     repo.mkdir()
     env = isolated(base)
     env.pop("NO_COLOR", None)
     env["CLICOLOR_FORCE"] = "1"
-    env.update(PATH=str(BIN) + os.pathsep + env["PATH"], TERM="xterm-256color",
-               PS1="$ ", ENV="/dev/null", LANG="en_US.UTF-8")
+    env.update(PATH=str(BIN) + ":/usr/bin:/bin:/usr/sbin:/sbin", TERM="xterm-256color",
+               PS1="❯ ", ENV="/dev/null", LANG="en_US.UTF-8")
     assert (BIN / "wb").is_file()
 
     def git(*args):
@@ -103,8 +107,12 @@ def record(base, video):
     (base / "search/todo.md").write_text("Unfinished edit\n")
     proof = base / "landing/cache/note.txt"
     proof.parent.mkdir()
-    proof.write_text("This ignored file came back with the worktree.\n")
+    proof.write_text("Ship the landing page on Friday.\n")
+    git("-C", str(base / "landing"), "check-ignore", "-q", "cache/note.txt")
+    return repo, env, proof
 
+
+def local_terminal(repo, env, play):
     pid, master = pty.fork()
     if pid == 0:
         os.chdir(repo)
@@ -127,85 +135,140 @@ def record(base, video):
                 if switch in data:
                     screen.reset()
                     data = data.split(switch)[-1]
+            if not data:
+                continue
             stream.feed(data)
             if needle in "\n".join(screen.display):
-                return
-
-    def hold(ticks):
-        image = render(screen, *caption)
-        pixels = image.tobytes()
-        for _ in range(ticks):
-            video.send(pixels)
-
-    def enter(text, chunk=4):
-        for i in range(0, len(text), chunk):
-            os.write(master, text[i:i+chunk].encode())
-            wait_for(text[:i+chunk])
-            hold(1)
-        hold(5)
-        os.write(master, b"\r")
+                return screen
 
     try:
-        caption = (1, "Pick a worktree", "wb", "Open the picker in a Git repository.")
-        wait_for("$ ")
-        enter("wb")
-        wait_for("Space select")
-        assert "Locked" in "\n".join(screen.display)
-        assert "Includes ignored files" in "\n".join(screen.display[3:12])
-        hold(24)
-        caption = (2, "Move landing with its ignored files", "Space", "Select landing. Leave search and sync alone.")
-        os.write(master, b" ")
-        wait_for("M Move")
-        hold(25)
-        os.write(master, b"m")
-        wait_for("Move 1 worktree")
-        caption = (2, "Check the path", "Enter", "Check the path. Press Enter to move the worktree.")
-        hold(23)
-        os.write(master, b"\r")
-        wait_for("Run wb undo")
-        assert not proof.parent.parent.exists()
-        run = json.loads(subprocess.check_output([BIN / "wb", "history", "--json"], env=env, cwd=repo))[0]
-        assert run["entries"][0]["state"] == "Done"
-        caption = (3, "Bring it back", "wb undo", "Choose a run from history.")
-        hold(14)
-        enter("wb undo")
-        wait_for("Enter review")
-        assert run["id"] in "\n".join(screen.display)
-        hold(20)
-        os.write(master, b"\r")
-        wait_for("Undo run")
-        caption = (3, "Restore landing", "Enter", "Check both paths. Press Enter to restore.")
-        hold(20)
-        os.write(master, b"\r")
-        wait_for("Undone")
-        hold(10)
-        assert proof.read_text().startswith("This ignored")
-        caption = (4, "The ignored file is back", "cat", "Read the note in its original folder.")
-        enter("cat ../landing/cache/note.txt")
-        wait_for("This ignored file came back")
-        assert (base / "search/todo.md").read_text() == "Unfinished edit\n"
-        assert (base / "sync").is_dir()
-        hold(32)
+        play(lambda keys: os.write(master, keys.encode()), wait_for)
     finally:
         os.close(master)
         os.waitpid(pid, 0)
 
 
-def main():
-    MEDIA.mkdir(parents=True, exist_ok=True)
-    movie = MEDIA / "woodbin.mp4"
-    video = imageio_ffmpeg.write_frames(str(movie), (1280, 720), fps=FPS, codec="libx264",
-                                       quality=8, output_params=["-movflags", "+faststart"])
-    video.send(None)
+def rex_terminal(repo, env, play):
+    def rex(*args):
+        return subprocess.check_output(["rex", *args], timeout=15).decode()
+
+    # Only pass the fixture environment to Rex. Never copy login credentials.
+    names = ("PATH", "HOME", "TERM", "LANG", "PS1", "XDG_STATE_HOME",
+             "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "CLICOLOR_FORCE")
+    session = json.loads(rex(
+        "new", "woodbin-demo", "--json", "--shell=none", "-c", str(repo),
+        "--", "/usr/bin/env", "-i", *(f"{name}={env[name]}" for name in names),
+        "/bin/sh", "-i",
+    ))
+    block = session["initial_windows"][0]["block_ids"][0]
+    target = ["-s", session["session_id"], "-b", block]
+
+    def send(keys):
+        rex("send", *target, keys)
+
+    def wait_for(needle):
+        deadline = time.monotonic() + 15
+        while True:
+            data = rex("capture", *target, "--trim", "--format=vt")
+            screen = pyte.Screen(COLS, ROWS)
+            pyte.Stream(screen).feed(data.rstrip("\r\n"))
+            if needle in "\n".join(screen.display):
+                return screen
+            if time.monotonic() > deadline:
+                raise TimeoutError((needle, screen.display))
+            time.sleep(0.08)
+
     try:
-        with tempfile.TemporaryDirectory(prefix="wb-", dir="/tmp") as tmp:
-            record(Path(tmp).resolve(), video)
+        wait_for("❯")
+        send(f"stty rows {ROWS} cols {COLS}; stty size\r")
+        wait_for(f"{ROWS} {COLS}")
+        send(r'printf "\033[2J\033[3J\033[H"' + "\r")
+        play(send, wait_for)
     finally:
-        video.close()
-    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-y", "-i", str(movie),
-                    "-filter_complex", "fps=10,scale=1024:-1:flags=lanczos,split[a][b];"
-                    "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none",
-                    "-loop", "0", str(MEDIA / "woodbin.gif")], check=True)
+        send("\x03")
+        time.sleep(0.2)
+        send("exit\r")
+
+
+def record(base, video, backend):
+    repo, env, proof = fixture(base)
+
+    def play(send, wait_for):
+        def show(needle, ticks, key=""):
+            screen = wait_for(needle)
+            text = "\n".join(screen.display)
+            if "/Users/" in text:
+                raise ValueError("Unexpected home directory in demo")
+            pixels = render(screen, key).tobytes()
+            for _ in range(ticks):
+                video.send(pixels)
+            return text
+
+        def type_command(command, chunk):
+            for i in range(0, len(command), chunk):
+                send(command[i:i + chunk])
+                show("❯ " + command[:i + chunk], 5 if i + chunk >= len(command) else 1)
+            send("\r")
+
+        wait_for("❯")
+        send("wb\r")
+        picker = show("Space select", 18, "wb")
+        assert "Locked" in picker and "Ignored files" in picker
+        send(" ")
+        show("M Move", 15, "Space")
+        send("m")
+        show("Move 1 worktree", 21, "M")
+        send("\r")
+        show("Run wb undo", 15, "Enter")
+        assert not proof.parent.parent.exists()
+        run = json.loads(subprocess.check_output(
+            [BIN / "wb", "history", "--json"], env=env, cwd=repo
+        ))[0]
+        assert run["entries"][0]["state"] == "Done"
+        type_command("wb undo", 1)
+        history = show("Enter review", 12, "wb undo")
+        assert run["id"] in history
+        send("\r")
+        show("Undo run", 16, "Enter")
+        send("\r")
+        show("Undone", 9, "Enter")
+        type_command("cat ../landing/cache/note.txt", 4)
+        show("Ship the landing page on Friday.", 31)
+        assert proof.read_text() == "Ship the landing page on Friday.\n"
+        assert (base / "search/todo.md").read_text() == "Unfinished edit\n"
+        assert "locked" in subprocess.check_output(
+            ["git", "worktree", "list", "--porcelain"], cwd=repo, env=env, text=True
+        )
+
+    backend(repo, env, play)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rex", action="store_true", help="Capture a new, isolated Rex session")
+    args = parser.parse_args()
+    MEDIA.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="wb-", dir="/tmp") as tmp:
+        base = Path(tmp).resolve()
+        movie = base / "woodbin.mp4"
+        preview = base / "woodbin.gif"
+        video = imageio_ffmpeg.write_frames(
+            str(movie), SIZE, fps=FPS, codec="libx264", quality=9,
+            output_params=["-movflags", "+faststart"],
+        )
+        video.send(None)
+        try:
+            record(base, video, rex_terminal if args.rex else local_terminal)
+        finally:
+            video.close()
+        subprocess.run([
+            imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", str(movie),
+            "-filter_complex", "fps=10,scale=1120:-1:flags=lanczos,split[a][b];"
+            "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none",
+            "-loop", "0", str(preview),
+        ], check=True)
+        for source in (movie, preview):
+            (MEDIA / source.name).write_bytes(source.read_bytes())
 
 
 if __name__ == "__main__":

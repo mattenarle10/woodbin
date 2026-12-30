@@ -1,6 +1,6 @@
 # Move a worktree and get its ignored file back
 
-[Watch the 19-second recording](media/woodbin.mp4) · [Animated preview](media/woodbin.gif) · [Recovery guide](RECOVERY.md)
+[Watch the 16-second recording](media/woodbin.mp4) · [Animated preview](media/woodbin.gif) · [Recovery guide](RECOVERY.md)
 
 The demo moves `landing` and leaves `search` with its unfinished edit. A Git lock protects `sync`. After undo, the demo prints the contents of an ignored file from `landing`.
 
@@ -22,7 +22,7 @@ done
 git -C "$demo/notes" worktree lock "$demo/sync"
 printf 'Unfinished edit\n' > "$demo/search/todo.md"
 mkdir "$demo/landing/cache"
-printf 'This ignored file came back with the worktree.\n' > "$demo/landing/cache/note.txt"
+printf 'Ship the landing page on Friday.\n' > "$demo/landing/cache/note.txt"
 ```
 
 ## 2. Check the decisions
@@ -72,7 +72,9 @@ On macOS, run these commands in the Woodbin source directory with [uv](https://d
 
 ```sh
 cargo build --locked --release
-uv run --script scripts/demo.py
+uv run --script scripts/demo.py --rex
 ```
 
-The recorder runs the real CLI in a temporary repo, checks the restored note, and replaces both files in `docs/media`. It uses Menlo for the terminal and captions. Your terminal still uses your own font.
+The recorder opens a separate Rex session in a temporary repo. It captures the terminal output and renders it in Menlo with the keys in the title bar. The video uses edited timing.
+
+The recorder checks the ignored note, the unfinished edit, and the Git lock before it replaces the MP4 and GIF in `docs/media`. Omit `--rex` to record in a local pseudo-terminal instead.
