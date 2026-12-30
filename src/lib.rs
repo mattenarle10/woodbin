@@ -3,6 +3,7 @@ mod git;
 mod github;
 mod recovery;
 mod scan;
+mod skills;
 mod ui;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -38,6 +39,9 @@ enum Cmd {
     Scan(Options),
     /// Interactively review and confirm cleanup
     Clean(Options),
+    /// Install the Woodbin skill for Codex or Claude Code
+    #[command(subcommand)]
+    Skills(skills::Skills),
     /// List recovery journals
     History {
         #[arg(long)]
@@ -373,6 +377,7 @@ fn execute() -> Result<()> {
     }) {
         Cmd::Scan(o) => inspect(&o, false),
         Cmd::Clean(o) => inspect(&o, true),
+        Cmd::Skills(cmd) => skills::run(cmd),
         Cmd::History { json } => {
             let runs = Run::history()?;
             if json {

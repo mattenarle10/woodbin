@@ -220,6 +220,42 @@ fn shortcuts_keep_pipes_read_only_and_allow_command_named_paths() {
 }
 
 #[test]
+fn skills_are_embedded_scoped_and_never_overwrite_user_files() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(cargo_bin("wb"));
+        cmd.current_dir(project.path())
+            .env("HOME", home.path())
+            .args(["skills", "install"])
+            .args(args);
+        cmd
+    };
+    let codex = ".agents/skills/woodbin/SKILL.md";
+    let claude = ".claude/skills/woodbin/SKILL.md";
+    run(&["claude", "--project"]).assert().success();
+    assert!(!project.path().join(codex).exists());
+    assert!(!home.path().join(claude).exists());
+    fs::write(project.path().join(claude), "custom").unwrap();
+    run(&["--project"]).assert().failure();
+    assert!(!project.path().join(codex).exists());
+    assert_eq!(fs::read(project.path().join(claude)).unwrap(), b"custom");
+    std::os::unix::fs::symlink(home.path(), project.path().join(".agents")).unwrap();
+    run(&["--project", "codex"]).assert().failure();
+    assert!(!home.path().join("skills").exists());
+    run(&["codex"]).assert().success();
+    assert!(!home.path().join(claude).exists());
+    run(&[]).assert().success();
+    run(&["both"]).assert().success();
+    for file in [codex, claude, ".agents/skills/woodbin/agents/openai.yaml"] {
+        assert_eq!(
+            fs::read(home.path().join(file)).unwrap(),
+            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap()
+        );
+    }
+}
+
+#[test]
 fn workspace_skips_only_the_empty_uv_sdist_marker() {
     let root = tempdir().unwrap();
     let repo = fixture();
