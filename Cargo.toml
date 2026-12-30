@@ -1,8 +1,8 @@
 [package]
 name = "woodbin"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
-description = "Inspect Git worktrees, quarantine checkouts and recover local branches"
+description = "Move Git worktrees, delete local branches and undo changes"
 license = "MIT"
 repository = "https://github.com/mattenarle10/woodbin"
 keywords = ["git", "worktree", "cleanup", "cli"]

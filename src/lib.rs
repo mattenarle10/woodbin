@@ -37,6 +37,8 @@ struct Cli {
 enum Cmd {
     /// Inspect local worktrees and branches without changing anything
     Scan(Options),
+    /// Show the largest linked worktrees and count cleanup options
+    Analyze { roots: Vec<PathBuf> },
     /// Interactively review and confirm cleanup
     Clean(Options),
     /// Install the Woodbin skill for Codex or Claude Code
@@ -51,7 +53,7 @@ enum Cmd {
     },
     /// Choose a run to restore, or supply its ID
     Undo { run_id: Option<String> },
-    /// Permanently remove eligible quarantined checkouts
+    /// Permanently delete eligible worktrees from a previous move
     Purge { run_id: String },
 }
 #[derive(Args, Default, Clone)]
@@ -62,6 +64,8 @@ struct Options {
     diagnostics: Arc<Mutex<Vec<String>>>,
     #[arg(skip)]
     progress: bool,
+    #[arg(skip)]
+    analyze: bool,
     /// Repository or workspace directories (default: current directory)
     roots: Vec<PathBuf>,
     /// Inventory only, skip safety checks
@@ -164,7 +168,7 @@ fn print_row(item: &Item) -> Result<()> {
             .as_deref()
             .filter(|_| item.kind != Kind::Branch)
             .unwrap_or_default(),
-        item.reason,
+        ui::reason(item),
         item.size_bytes
             .map(|x| format!("  {} B", x))
             .unwrap_or_default()
@@ -175,17 +179,56 @@ fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+fn analyze(items: &[Item], repos: usize) -> Result<()> {
+    let mut measured: Vec<_> = items
+        .iter()
+        .filter_map(|item| item.size_bytes.map(|n| (n, item)))
+        .collect();
+    measured.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    let total = measured.iter().map(|(n, _)| *n).sum::<u64>();
+    let count = |action| items.iter().filter(|i| i.action == action).count();
+    say!(
+        "{}  ·  {} measured  ·  {} in files",
+        counted(repos, "repo", "repos"),
+        counted(measured.len(), "worktree", "worktrees"),
+        ui::size(total)
+    );
+    say!(
+        "{} to move  ·  {} to delete  ·  {} missing",
+        counted(count(Action::Move), "worktree", "worktrees"),
+        counted(count(Action::Delete), "merged branch", "merged branches"),
+        items.iter().filter(|i| i.kind == Kind::Stale).count()
+    );
+    if !measured.is_empty() {
+        say!("\nLargest linked worktrees");
+        for (bytes, item) in measured.into_iter().take(10) {
+            say!(
+                "{:>10}  {:<5}  {}",
+                ui::size(bytes),
+                if item.action == Action::Move {
+                    "Move"
+                } else {
+                    "Keep"
+                },
+                item.name
+            );
+        }
+    }
+    say!("\nMoving worktrees keeps their files on disk.");
+    Ok(())
+}
+
 fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     ensure!(
         !interactive || !(opts.quick || opts.json || opts.markdown),
         "use scan for read-only reports"
     );
     let (roots, repos) = scope(opts)?;
-    let plain = !interactive && !opts.json && !opts.markdown;
+    let plain = !interactive && !opts.analyze && !opts.json && !opts.markdown;
     let mut settings = opts.clone();
     settings.progress = plain && io::stderr().is_terminal() && !opts.quick;
     let opts = &settings;
-    if interactive {
+    if interactive || opts.analyze {
         ui::progress(
             &format!(
                 "Inspecting {}…",
@@ -264,7 +307,12 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     report.errors.sort();
     report.errors.dedup();
     let rows = &report.items;
-    if opts.json {
+    if opts.analyze {
+        for e in &report.errors {
+            eprintln!("{e}");
+        }
+        analyze(rows, repos.len())?;
+    } else if opts.json {
         say!("{}", serde_json::to_string_pretty(&report)?);
     } else if opts.markdown {
         say!(
@@ -282,7 +330,7 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
                 row.kind,
                 escape(&row.name),
                 row.action,
-                escape(&row.reason),
+                escape(ui::reason(row)),
                 row.size_bytes.map(|s| s.to_string()).unwrap_or_default()
             );
         }
@@ -366,6 +414,15 @@ fn execute() -> Result<()> {
         }
     }) {
         Cmd::Scan(o) => inspect(&o, false),
+        Cmd::Analyze { roots } => inspect(
+            &Options {
+                roots,
+                sizes: true,
+                analyze: true,
+                ..Default::default()
+            },
+            false,
+        ),
         Cmd::Clean(o) => inspect(&o, true),
         Cmd::Skills(cmd) => skills::run(cmd),
         Cmd::Update => github::update(),
@@ -402,10 +459,10 @@ fn restore_review(mut run: Run, purge: bool) -> Result<()> {
         ensure!(
             run.entries.iter().any(|e| e.item.kind == Kind::Worktree
                 && matches!(e.state, State::Done | State::PurgePending)),
-            "no quarantined worktrees"
+            "no moved worktrees"
         );
         say!(
-            "Permanent removal of eligible quarantined worktrees. Branch backups and archived registrations stay."
+            "This permanently deletes eligible worktrees. Branch backups and saved Git records stay."
         );
     }
     let verb = if purge { "purge" } else { "undo" };

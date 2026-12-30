@@ -317,3 +317,37 @@ printf '%s' "$RELEASES"
         check(r#"[{"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#).contains("No newer")
     );
 }
+
+#[test]
+fn analyze_orders_linked_worktrees_without_changing_them() {
+    let d = fixture();
+    let workspace = tempdir().unwrap();
+    let repo = workspace.path().join("main");
+    fs::rename(d.path(), &repo).unwrap();
+    for (name, size) in [("small", 50), ("large", 4096)] {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                workspace.path().join(name).to_str().unwrap(),
+            ],
+        );
+        fs::write(workspace.path().join(name).join("sample"), vec![1u8; size]).unwrap();
+    }
+    let state = workspace.path().join("state");
+    let result = Command::new(cargo_bin("wb"))
+        .arg("analyze")
+        .arg(&repo)
+        .env("XDG_STATE_HOME", &state)
+        .write_stdin("A\r\r")
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(text.contains("2 worktrees measured"), "{text}");
+    assert!(text.find("/large").unwrap() < text.find("/small").unwrap());
+    assert!(!state.exists());
+    assert!(workspace.path().join("large/sample").exists());
+    git(&repo, &["show-ref", "--verify", "refs/heads/done"]);
+}
