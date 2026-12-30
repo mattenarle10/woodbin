@@ -568,7 +568,7 @@ fn check_purge(entry: &Entry) -> Result<()> {
     let p = &entry.storage;
     ensure!(
         item.kind == Kind::Worktree,
-        "only quarantined checkouts can be purged"
+        "only moved worktrees can be deleted"
     );
     ensure!(
         common(p)? == item.common && resolve(p, "HEAD")? == item.oid,

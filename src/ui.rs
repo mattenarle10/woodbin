@@ -12,7 +12,7 @@ use crossterm::{
 };
 use ratatui::{
     prelude::*,
-    widgets::{Block, Borders, List, ListState, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Borders, Cell, List, ListState, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
     collections::BTreeSet,
@@ -54,7 +54,7 @@ fn banner(f: &mut Frame, area: Rect) -> Rect {
                 concat!("v", env!("CARGO_PKG_VERSION")).fg(ACCENT),
             ]),
             Line::from("Git worktrees and local branches").fg(Color::Gray),
-            Line::from("github.com/mattenarle10/woodbin   ·   wb update").fg(ACCENT),
+            Line::from("github.com/mattenarle10/woodbin").fg(ACCENT),
         ]),
         info,
     );
@@ -95,6 +95,20 @@ pub fn choose_run() -> Result<Option<Run>> {
     terminal(history)
 }
 
+pub fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut amount = bytes as f64;
+    for unit in ["KiB", "MiB", "GiB", "TiB"] {
+        amount /= 1024.;
+        if amount < 1024. || unit == "TiB" {
+            return format!("{amount:.1} {unit}");
+        }
+    }
+    unreachable!()
+}
+
 fn name(item: &Item) -> &str {
     if item.kind == Kind::Branch {
         return &item.name;
@@ -107,15 +121,17 @@ fn name(item: &Item) -> &str {
 
 pub(crate) fn reason(item: &Item) -> &str {
     match item.reason.as_str() {
-        "ignored files will move, purge blocked" => "Ignored files move too. Purge blocked.",
+        "ignored files will move, purge blocked" => "Includes ignored files",
         "clean and integrated" => "Clean and merged",
-        "tip outside base" => "Unmerged tip",
-        "checked out" => "In use by a worktree",
+        "tip outside base" => "Not merged",
+        "checked out" => "Checked out",
         "primary checkout" => "Main checkout",
         "locked worktree" => "Locked",
-        "integrated, backup required" => "Merged · automatic backup",
-        "unmerged, individual confirmation required" => "Unmerged. Review separately.",
-        _ => &item.reason,
+        "integrated, backup required" => "Merged",
+        "unmerged, individual confirmation required" => "Review separately",
+        "already moved" => "Already moved",
+        "missing directory, clean index" => "Folder missing",
+        _ => item.reason.trim_end_matches(" · purge blocked"),
     }
 }
 
@@ -136,9 +152,48 @@ fn toggle(selected: &mut BTreeSet<usize>, index: usize, items: &[Item]) -> Strin
         selected.insert(index);
     }
     if item.edits.is_some() && selected.contains(&index) {
-        return "Move with edits · undo available · purge blocked".into();
+        return "Your edits move too. You can undo this.".into();
     }
     String::new()
+}
+
+fn bulk_item(item: &Item) -> bool {
+    matches!(item.action, Action::Move | Action::Delete | Action::Archive)
+}
+
+fn bulk(
+    selected: &mut BTreeSet<usize>,
+    key: char,
+    matched: &[usize],
+    items: &[Item],
+    all_here: bool,
+    note: &mut String,
+) {
+    note.clear();
+    if key == 'x' {
+        selected.clear();
+    } else if selected
+        .iter()
+        .any(|&idx| items[idx].action == Action::Unmerged)
+    {
+        *note = "Press x to clear the unmerged branch first.".into();
+    } else if key == 'A' {
+        selected.extend(
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| bulk_item(item))
+                .map(|(idx, _)| idx),
+        );
+    } else if all_here {
+        for idx in matched {
+            selected.remove(idx);
+        }
+    } else if matched.is_empty() {
+        *note = "Nothing here to select in bulk.".into();
+    } else {
+        selected.extend(matched);
+    }
 }
 
 fn tint(item: &Item) -> Color {
@@ -156,7 +211,7 @@ fn tint(item: &Item) -> Color {
 }
 
 fn highlight() -> Style {
-    Style::default().bg(Color::DarkGray).bold()
+    Style::default().bg(Color::DarkGray)
 }
 
 fn input() -> Result<Event> {
@@ -191,7 +246,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
     let mut tab = 0;
     let mut query = String::new();
     let mut filter = false;
-    let mut selected = BTreeSet::new();
+    let mut selected = BTreeSet::<usize>::new();
     let mut state = TableState::default();
     let mut pos = 0usize;
     let mut note = String::new();
@@ -227,6 +282,17 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
         let mut tabs = [Rect::default(); 3];
         let mut body = Rect::default();
         let mut review_button = Rect::default();
+        let mut buttons = Vec::new();
+        let matched: Vec<_> = visible
+            .iter()
+            .filter(|(_, item)| bulk_item(item))
+            .map(|(idx, _)| *idx)
+            .collect();
+        let all_here = !matched.is_empty() && matched.iter().all(|idx| selected.contains(idx));
+        let deletes = selected
+            .iter()
+            .filter(|&&idx| items[idx].kind == Kind::Branch)
+            .count();
         term.draw(|f| {
             let area = f.area().inner(Margin {
                 horizontal: 1,
@@ -259,7 +325,9 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 format!("{} selected", selected.len())
             } else {
                 format!(
-                    "{available} selectable here  ·  {} selected",
+                    "{} ready   {} protected   {} selected",
+                    available,
+                    visible.len() - available,
                     selected.len()
                 )
             };
@@ -268,10 +336,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 Constraint::Length(summary.chars().count() as u16),
             ])
             .areas(heading);
-            f.render_widget(
-                Line::from(vec!["wb  ".fg(ACCENT).bold(), heading_text.bold()]),
-                left,
-            );
+            f.render_widget(Line::from(heading_text).bold(), left);
             f.render_widget(Line::from(summary).right_aligned().fg(ACCENT), right);
             let mut x = bar.x;
             for (n, (_, label)) in TABS.iter().enumerate() {
@@ -291,7 +356,44 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 f.render_widget(Line::styled(text, style), rect);
                 x += w;
             }
-            let rows = visible.iter().enumerate().map(|(row, (idx, item))| {
+            if !filter && !narrow {
+                let mut end = bar.right();
+                for (key, label) in [
+                    ('x', " x Clear "),
+                    (
+                        'A',
+                        if area.width >= 84 {
+                            " Shift+A All tabs "
+                        } else {
+                            " A All tabs "
+                        },
+                    ),
+                    (
+                        'a',
+                        if all_here {
+                            " a Uncheck "
+                        } else {
+                            " a All here "
+                        },
+                    ),
+                ] {
+                    if (key == 'A'
+                        && (!query.is_empty() || area.width < 78 && !selected.is_empty()))
+                        || (key == 'x' && selected.is_empty())
+                    {
+                        continue;
+                    }
+                    let width = label.len() as u16;
+                    if end < x + width + 1 {
+                        continue;
+                    }
+                    let rect = Rect::new(end - width, bar.y, width, 1);
+                    buttons.push((key, rect));
+                    f.render_widget(Line::from(label).fg(ACCENT).bold(), rect);
+                    end -= width + 1;
+                }
+            }
+            let rows = visible.iter().map(|(idx, item)| {
                 let marker = if selected.contains(idx) {
                     "[x]"
                 } else if item.selectable() {
@@ -304,27 +406,35 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     label = format!("{}/{}", repo.to_string_lossy(), label);
                 }
                 let color = tint(item);
-                let size = item
-                    .size_bytes
-                    .map(|n| format!("{:.1} MiB", n as f64 / 1048576.))
-                    .unwrap_or_default();
-                let message = if row == pos && !note.is_empty() {
-                    note.clone()
+                let size = item.size_bytes.map(size).unwrap_or_default();
+                let action = match item.action {
+                    Action::Unmerged => "Review".to_owned(),
+                    _ => format!("{:?}", item.action),
+                };
+                let name_color = if item.selectable() {
+                    Color::White
                 } else {
-                    reason(item).to_owned()
+                    Color::Gray
                 };
                 Row::new([
-                    marker.to_string(),
-                    label,
-                    if item.action == Action::Move && item.edits.is_some() {
-                        "Move !".into()
+                    Cell::from(marker).fg(if selected.contains(idx) {
+                        ACCENT
                     } else {
-                        format!("{:?}", item.action)
-                    },
-                    message,
-                    size,
+                        name_color
+                    }),
+                    Cell::from(label).fg(name_color),
+                    Cell::from(action).style(if item.selectable() {
+                        Style::new().fg(color).bold()
+                    } else {
+                        Style::new().fg(color)
+                    }),
+                    Cell::from(reason(item)).fg(if item.edits.is_some() || item.ignored {
+                        Color::Yellow
+                    } else {
+                        Color::Gray
+                    }),
+                    Cell::from(size).fg(Color::Gray),
                 ])
-                .fg(color)
             });
             let sizes = !narrow && visible.iter().any(|(_, i)| i.size_bytes.is_some());
             let mut table = Table::new(
@@ -334,7 +444,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     if narrow {
                         Constraint::Fill(1)
                     } else {
-                        Constraint::Percentage(28)
+                        Constraint::Percentage(42)
                     },
                     Constraint::Length(9),
                     if narrow {
@@ -345,11 +455,16 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     Constraint::Length(if sizes { 10 } else { 0 }),
                 ],
             )
-            .highlight_symbol("> ")
+            .column_spacing(2)
+            .highlight_symbol("› ")
             .row_highlight_style(highlight());
             body = list;
             if !short {
-                table = table.header(Row::new(["", "Name", "Action", "Reason", "Size"]).bold());
+                table = table.header(
+                    Row::new(["", "Name", "Action", "Reason", "Size"])
+                        .fg(ACCENT)
+                        .bold(),
+                );
                 body.y += 1;
                 body.height = body.height.saturating_sub(1);
             }
@@ -401,47 +516,47 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 }
                 f.render_widget(info, detail);
             }
-            let help = if filter {
-                "Type to filter   Enter done   Esc clear"
-            } else if available == 0 && selected.is_empty() && !visible.is_empty() {
-                if narrow {
-                    "Nothing selectable here\nTab view  / find  h undo  q quit"
-                } else {
-                    "Nothing selectable here   Tab view   / filter   h history   q quit"
-                }
-            } else if visible.get(pos).is_some_and(|(_, item)| !item.selectable()) {
-                if narrow {
-                    "Keep rows are protected\nTab view  Enter review  q quit"
-                } else {
-                    "Keep rows are protected   Tab view   / filter   Enter review   q quit"
-                }
-            } else if narrow {
-                "Space select  Enter review\nTab view  / find  h undo  q quit"
-            } else if area.width < 90 {
-                "Tab view  Space select  / find  h undo  Enter review  q quit"
-            } else {
-                "↑↓ move   Tab view   Space select   / filter   h history   Enter review   q quit"
-            };
+            let mut keys = footer;
             if !filter && !selected.is_empty() {
+                let (label, color) = if deletes == selected.len() {
+                    (" Enter  Delete ", Color::LightRed)
+                } else {
+                    (" Enter  Review ", ACCENT)
+                };
                 let [button, rest] =
-                    Layout::horizontal([Constraint::Length(16), Constraint::Fill(1)]).areas(footer);
-                review_button = Rect::new(button.x, button.y, button.width, button.height.min(1));
+                    Layout::horizontal([Constraint::Length(17), Constraint::Fill(1)]).areas(footer);
+                review_button = Rect::new(button.x, button.y, button.width, 1);
                 f.render_widget(
-                    Line::from(" Enter  Review ")
-                        .bg(ACCENT)
-                        .fg(Color::Black)
-                        .bold(),
+                    Line::from(label).bg(color).fg(Color::Black).bold(),
                     review_button,
                 );
-                f.render_widget(
-                    Line::from(" Space toggle   Tab view   / filter   q quit").fg(ACCENT),
-                    rest,
-                );
-            } else {
-                f.render_widget(Paragraph::new(help).fg(ACCENT), footer);
+                keys = rest;
             }
+            let help = if filter {
+                "Type to filter   Enter done   Esc clear"
+            } else if narrow && !selected.is_empty() {
+                "a All  x Clear\nTab view  q quit"
+            } else if narrow {
+                "Space select  a All  A All tabs\nTab view   / find   h undo   q quit"
+            } else if available == 0 && selected.is_empty() {
+                "Tab switch   / filter   h undo   q quit"
+            } else if keys.width < 68 {
+                "Space select  Tab switch  / find  h undo  q quit"
+            } else {
+                "↑↓ move   Space select   Tab switch   / filter   h undo   q quit"
+            };
+            f.render_widget(Paragraph::new(help).fg(Color::Gray), keys);
         })?;
         let event = input()?;
+        if let Event::Mouse(m) = event
+            && m.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some((key, _)) = buttons
+                .iter()
+                .find(|(_, rect)| rect.contains(Position::new(m.column, m.row)))
+        {
+            bulk(&mut selected, *key, &matched, items, all_here, &mut note);
+            continue;
+        }
         let clicked_review = matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && review_button.contains(Position::new(m.column,m.row)));
         if !clicked_review && let Event::Mouse(m) = event {
             if m.kind == MouseEventKind::Down(MouseButton::Left) && !filter {
@@ -506,6 +621,10 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 pos = 0;
                 query.clear();
             }
+            KeyCode::Char('A') if !query.is_empty() => note = "Clear the filter first.".into(),
+            KeyCode::Char(key @ ('a' | 'A' | 'x')) => {
+                bulk(&mut selected, key, &matched, items, all_here, &mut note)
+            }
             KeyCode::Char('h') => {
                 if let Some(run) = history(term)? {
                     return Ok(Choice::Undo(run));
@@ -525,9 +644,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     return Ok(Choice::Review(chosen));
                 }
             }
-            KeyCode::Enter if available == 0 => {
-                note = "Nothing selectable here. Tab changes views.".into()
-            }
+            KeyCode::Enter if available == 0 => note = "Press Tab to switch lists.".into(),
             KeyCode::Enter => note = "Select a [ ] row with Space first.".into(),
             _ => (),
         }
@@ -720,18 +837,31 @@ fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> 
         lines.push(Line::default());
     }
     let mut warnings = vec![];
+    if deletes != n && count(Action::Move) != n && count(Action::Archive) != n {
+        let totals = [
+            (count(Action::Move), "Move"),
+            (deletes, "Delete"),
+            (count(Action::Archive), "Archive"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, verb)| format!("{verb} {n}"))
+        .collect::<Vec<_>>()
+        .join("    ");
+        warnings.push(Line::from(totals).fg(ACCENT).bold());
+    }
     if edits || ignored {
         let warning = match (edits, ignored) {
-            (true, true) => "Edits and ignored files move too. Purge blocked.",
-            (true, _) => "Your edits move too. Purge blocked.",
-            _ => "Ignored files move too. Purge blocked.",
+            (true, true) => "Edits and ignored files move too. You can undo this.",
+            (true, _) => "Your edits move too. You can undo this.",
+            _ => "Ignored files move too. You can undo this.",
         };
         warnings.push(Line::from(warning).yellow().bold());
     }
     if deletes > 0 {
         warnings.push(
             Line::from(format!(
-                "{} · Woodbin verifies a backup before deletion.",
+                "{} · Woodbin checks the backup before deletion.",
                 crate::counted(deletes, "local branch", "local branches")
             ))
             .light_red(),

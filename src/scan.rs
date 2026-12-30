@@ -582,7 +582,7 @@ impl ContextData<'_> {
         ensure!(!self.nested.contains(p), "contains another worktree");
         ensure!(
             !p.components().any(|s| s.as_os_str() == ".woodbin"),
-            "already in quarantine"
+            "already moved"
         );
         ensure!(
             self.roots.iter().any(|root| p.starts_with(root)),

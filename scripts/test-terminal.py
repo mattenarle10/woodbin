@@ -90,11 +90,11 @@ with tempfile.TemporaryDirectory() as temp:
     terminal(["clean"], [(b"Space", b" \r"), (b"Move 1 worktree", b"\x1b"), (b"Review", b"q")])
     terminal([], [(b"Space", b"\x03")])
     terminal([], [(b"Space", b"/"), (b"filter", b"missing\r"), (b"No matches", b"q")])
-    terminal([], [(b"wb", (30, 120)), (b"Space", b"q")], size=(9, 36))
+    terminal([], [(b"Worktrees", (30, 120)), (b"Space", b"q")], size=(9, 36))
     # SGR mouse coordinates start at one. Select and cancel via the first row.
     terminal(["."], [(b"Space", b"\x1b[<0;9;9M\x1b[<0;9;9m"), (b"[x]", b"\r"),
                      (b"Move 1 worktree", b"\x1b"), (b"Review", b"q")])
-    terminal([], [(b"Worktrees", b"\x1b[<0;18;6M\x1b[<0;18;6m"), (b"In use by a worktree", b" "), (b"Can't select", b"q")])
+    terminal([], [(b"Worktrees", b"\x1b[<0;18;6M\x1b[<0;18;6m"), (b"Checked out", b" "), (b"Can't select", b"q")])
     terminal(["undo"], [(b"No previous runs", b"q")])
     assert tree.is_dir() and not (root / "state").exists()
     terminal(["clean"], [(b"Space", b" \r"), (b"Move 1 worktree", b"\r")])
@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory() as temp:
     git("branch", "done-one")
     git("branch", "done-two")
     branches = [(b"Space", b"\t"), (b"done-one", b" j \r")]
-    terminal([], branches + [(b"Delete 2 branches", b"\x1b[D\r"), (b"Review", b"q")])
+    terminal([], branches + [(b"Delete 2 branches", b"\x1b[D\r"), (b"Enter  Delete", b"q")])
     git("show-ref", "--verify", "--quiet", "refs/heads/done-one")
     terminal([], branches + [(b"Delete 2 branches", b"\r")])
     assert subprocess.check_output(["git","branch","--list","done-*"], cwd=repo,env=env) == b""
@@ -130,6 +130,26 @@ with tempfile.TemporaryDirectory() as temp:
         "commit", "--allow-empty", "-qm", "unique")
     git("switch", "-q", "main")
     terminal([], [(b"Space", b"\t/unique\r"), (b"unique", b" \r"),
-                  (b"Delete unmerged", b"\r"), (b"Review", b"q")])
+                  (b"Delete unmerged", b"\r"), (b"Enter  Delete", b"q")])
     git("show-ref", "--verify", "--quiet", "refs/heads/unique")
+    # Mouse-only selection of the current tab. Click Clear to undo selection.
+    terminal([], [(b"All here", b"\x1b[<0;95;6M\x1b[<0;95;6m"),
+                  (b"1 selected", b"\x1b[<0;115;6M\x1b[<0;115;6m"), (b"0 selected", b"q")])
+    # Bulk selection skips the main checkout and the unmerged branch.
+    terminal([], [(b"Space", b"\t/done-one\r"), (b"done-one", b"a"),
+                  (b"1 selected", b"x"), (b"0 selected", b"q")])
+    terminal([], [(b"Space", b"A"), (b"3 selected", b"\r"),
+                  (b"Apply 3 changes", b"\x1b"), (b"3 selected", b"x"),
+                  (b"0 selected", b"q")])
+    assert (tree / "note").read_text() == "unfinished"
+    terminal([], [(b"Space", b"\ta"), (b"2 selected", b"a"), (b"0 selected", b"q")])
+    terminal([], [(b"Space", b"A\r"), (b"Apply 3 changes", b"\r")])
+    assert not tree.exists()
+    git("show-ref", "--verify", "--quiet", "refs/heads/unique")
+    assert subprocess.check_output(["git","branch","--list","done-*"], cwd=repo,env=env) == b""
+    terminal(["undo"], [(b"to review", b"\r"), (b"Undo run", b"\r")])
+    assert (tree / "note").read_text() == "unfinished"
+    git("show-ref", "--verify", "--quiet", "refs/heads/done-one")
+    git("show-ref", "--verify", "--quiet", "refs/heads/done-two")
+    print("PASS: bulk selection and recovery")
     print("PASS: keyboard, mouse, filter, resize, cancellation, move, undo picker and explicit ID")
