@@ -51,6 +51,8 @@ pub struct Item {
     pub action: Action,
     pub reason: String,
     pub ignored: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pr_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edits: Option<Edits>,
     pub size_bytes: Option<u64>,
@@ -60,6 +62,13 @@ pub struct Item {
 impl Item {
     pub fn selectable(&self) -> bool {
         !matches!(self.action, Action::Keep | Action::Inventory)
+    }
+    pub fn deletable_tree(&self) -> bool {
+        self.kind == Kind::Worktree
+            && self.action == Action::Move
+            && self.edits.is_none()
+            && !self.ignored
+            && !self.pr_only
     }
     pub fn same(&self, other: &Self) -> bool {
         let mut item = self.clone();
@@ -281,7 +290,7 @@ pub fn identity(p: &Path) -> Result<(u64, u64)> {
     );
     Ok((stat.dev(), stat.ino()))
 }
-fn sizes(p: &Path) -> Result<u64> {
+pub(crate) fn sizes(p: &Path) -> Result<u64> {
     let mut total = 0;
     for e in WalkDir::new(p).same_file_system(true) {
         let e = e?;
@@ -562,13 +571,16 @@ impl ContextData<'_> {
         }
         unique_log(&item.repo, admin, reference, &kept)
     }
-    fn integrated(&self, item: &Item) -> Result<bool> {
+    fn integrated(&self, item: &mut Item) -> Result<bool> {
         if item.oid == item.base_oid {
             return Ok(true);
         }
         if let Some(b) = &item.branch {
-            Ok(self.merged.contains(&(b.clone(), item.oid.clone()))
-                || self.github.as_ref().is_some_and(|g| g.merged(b, &item.oid)))
+            if self.merged.contains(&(b.clone(), item.oid.clone())) {
+                return Ok(true);
+            }
+            item.pr_only = self.github.as_ref().is_some_and(|g| g.merged(b, &item.oid));
+            Ok(item.pr_only)
         } else {
             self.ancestors[&item.oid]
                 .get_or_init(|| ancestor(&item.repo, &item.oid, &item.base_oid).ok())
@@ -1020,6 +1032,7 @@ pub fn scan_repo(
         action: Action::Keep,
         reason: String::new(),
         ignored: false,
+        pr_only: false,
         edits: None,
         size_bytes: None,
         admin: None,

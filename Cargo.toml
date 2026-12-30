@@ -1,6 +1,6 @@
 [package]
 name = "woodbin"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Move Git worktrees, delete local branches and undo changes"
 license = "MIT"
@@ -18,6 +18,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
 tempfile = "3"
+unicode-segmentation = "1"
+unicode-width = "0.2"
 walkdir = "2"
 libc = "0.2"
 

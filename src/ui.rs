@@ -15,10 +15,14 @@ use ratatui::{
     widgets::{Block, Borders, Cell, List, ListState, Paragraph, Row, Table, TableState, Wrap},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     io::{self, IsTerminal},
     path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 const ACCENT: Color = Color::LightCyan;
 
@@ -34,8 +38,45 @@ pub fn progress(message: &str, done: bool) {
     }
 }
 
+fn content(area: Rect) -> Rect {
+    area.inner(Margin {
+        horizontal: 1.max(area.width.saturating_sub(134) / 2),
+        vertical: 0,
+    })
+}
+
+// Keep the distinguishing suffix of long names without splitting a grapheme.
+fn fit(text: &str, columns: u16) -> String {
+    let width = usize::from(columns);
+    if text.width() <= width {
+        return text.into();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut left = 0;
+    let mut right = text.len();
+    let mut room = (width - 1) / 2;
+    for g in text.graphemes(true) {
+        if g.width() > room {
+            break;
+        }
+        room -= g.width();
+        left += g.len();
+    }
+    room += width / 2;
+    for g in text.graphemes(true).rev() {
+        if g.width() > room {
+            break;
+        }
+        room -= g.width();
+        right -= g.len();
+    }
+    format!("{}…{}", &text[..left], &text[right..])
+}
+
 fn banner(f: &mut Frame, area: Rect) -> Rect {
-    if area.height < 17 || area.width < 68 {
+    if area.height < 20 || area.width < 74 {
         return area;
     }
     let [brand, rest] = Layout::vertical([Constraint::Length(4), Constraint::Fill(1)]).areas(area);
@@ -71,6 +112,7 @@ pub enum Choice {
     Cancel,
     Undo(Run),
     Review(Vec<Item>),
+    DeleteTrees(Vec<Item>),
 }
 
 fn terminal<T>(run: impl FnOnce(&mut ratatui::DefaultTerminal) -> Result<T>) -> Result<T> {
@@ -87,7 +129,7 @@ fn terminal<T>(run: impl FnOnce(&mut ratatui::DefaultTerminal) -> Result<T>) -> 
     result
 }
 
-pub fn pick(items: &[Item]) -> Result<Choice> {
+pub fn pick(items: &mut [Item]) -> Result<Choice> {
     terminal(|term| select(term, items))
 }
 
@@ -122,12 +164,12 @@ fn name(item: &Item) -> &str {
 pub(crate) fn reason(item: &Item) -> &str {
     match item.reason.as_str() {
         "ignored files will move, purge blocked" => "Includes ignored files",
-        "clean and integrated" => "Clean and merged",
-        "tip outside base" => "Not merged",
+        "tip outside base" => "Not in base",
+        "clean and integrated" | "integrated, backup required" if item.pr_only => "Merged PR",
         "checked out" => "Checked out",
         "primary checkout" => "Main checkout",
         "locked worktree" => "Locked",
-        "integrated, backup required" => "Merged",
+        "clean and integrated" | "integrated, backup required" => "Merged",
         "unmerged, individual confirmation required" => "Review separately",
         "already moved" => "Already moved",
         "missing directory, clean index" => "Folder missing",
@@ -240,7 +282,72 @@ fn key(event: Event) -> Option<KeyCode> {
     }
 }
 
-fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice> {
+fn base(item: &Item) -> &str {
+    item.base
+        .strip_prefix("refs/remotes/")
+        .or_else(|| item.base.strip_prefix("refs/heads/"))
+        .unwrap_or(&item.base)
+}
+
+// The age is the tip's commit date, never a signal that a checkout is safe to remove.
+fn commit_ages(items: &[Item]) -> HashMap<String, String> {
+    let mut ages = HashMap::new();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    for group in items.chunk_by(|a, b| a.repo == b.repo) {
+        let tips: BTreeSet<_> = group
+            .iter()
+            .map(|i| i.oid.as_str())
+            .filter(|oid| crate::git::oid_ok(oid))
+            .collect();
+        for batch in tips.into_iter().collect::<Vec<_>>().chunks(512) {
+            let mut args = vec![
+                "log",
+                "--no-walk=unsorted",
+                "--format=%H %ct",
+                "--no-show-signature",
+            ];
+            args.extend_from_slice(batch);
+            args.push("--");
+            if let Ok(log) = crate::git::git(&group[0].repo, &args) {
+                for line in log.lines() {
+                    if let Some((oid, date)) = line.split_once(' ')
+                        && let Ok(seconds) = date.parse::<u64>()
+                    {
+                        let days = now.saturating_sub(seconds) / 86400;
+                        ages.insert(
+                            oid.to_owned(),
+                            if days == 0 {
+                                "<1d".into()
+                            } else {
+                                format!("{days}d")
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    ages
+}
+
+fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Choice> {
+    let ages = commit_ages(items);
+    // Large ignored folders can take seconds. Let people use the picker while sizes arrive.
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (idx, item) in items.iter().enumerate() {
+        if item.kind == Kind::Worktree && item.identity.is_some() && item.size_bytes.is_none() {
+            let path = item.name.clone();
+            let tx = tx.clone();
+            rayon::spawn(move || {
+                let _ = tx.send((idx, crate::scan::sizes(Path::new(&path)).ok()));
+            });
+        }
+    }
+    drop(tx);
+    let mut measuring = true;
     let counts = TABS.map(|(kind, _)| items.iter().filter(|i| i.kind == kind).count());
     let multi = items.windows(2).any(|w| w[0].repo != w[1].repo);
     let mut tab = 0;
@@ -251,6 +358,13 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
     let mut pos = 0usize;
     let mut note = String::new();
     loop {
+        while measuring {
+            match rx.try_recv() {
+                Ok((idx, bytes)) => items[idx].size_bytes = bytes,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => measuring = false,
+            }
+        }
         let needle = query.to_lowercase();
         let mut visible: Vec<_> = items
             .iter()
@@ -263,7 +377,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                             i.name,
                             i.repo.display(),
                             i.branch.as_deref().unwrap_or_default(),
-                            i.reason
+                            reason(i)
                         )
                         .to_lowercase()
                         .contains(&needle))
@@ -282,6 +396,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
         let mut tabs = [Rect::default(); 3];
         let mut body = Rect::default();
         let mut review_button = Rect::default();
+        let mut delete_button = Rect::default();
         let mut buttons = Vec::new();
         let matched: Vec<_> = visible
             .iter()
@@ -289,18 +404,31 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
             .map(|(idx, _)| *idx)
             .collect();
         let all_here = !matched.is_empty() && matched.iter().all(|idx| selected.contains(idx));
+        let trees_only = !selected.is_empty()
+            && selected
+                .iter()
+                .all(|&idx| items[idx].kind == Kind::Worktree);
+        let selected_size = selected
+            .iter()
+            .filter(|&&idx| items[idx].kind == Kind::Worktree)
+            .map(|&idx| items[idx].size_bytes)
+            .sum::<Option<u64>>();
         let deletes = selected
             .iter()
             .filter(|&&idx| items[idx].kind == Kind::Branch)
             .count();
         term.draw(|f| {
-            let area = f.area().inner(Margin {
-                horizontal: 1,
-                vertical: 0,
-            });
+            let area = content(f.area());
+            if area.width < 30 || area.height < 8 {
+                f.render_widget(
+                    Paragraph::new("Enlarge to 32×8 or press q.").wrap(Wrap { trim: true }),
+                    area,
+                );
+                return;
+            }
             let area = banner(f, area);
             let narrow = area.width < 68;
-            let short = area.height < 13;
+            let short = area.height < 12;
             let [heading, bar, list, detail, footer] = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Length(if short { 1 } else { 2 }),
@@ -321,7 +449,12 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     .to_string_lossy()
                     .into_owned()
             };
-            let summary = if narrow {
+            let summary = if trees_only
+                && !narrow
+                && let Some(bytes) = selected_size
+            {
+                format!("{} selected  ·  {} in files", selected.len(), size(bytes))
+            } else if narrow {
                 format!("{} selected", selected.len())
             } else {
                 format!(
@@ -336,11 +469,20 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 Constraint::Length(summary.chars().count() as u16),
             ])
             .areas(heading);
-            f.render_widget(Line::from(heading_text).bold(), left);
+            f.render_widget(
+                Line::from(fit(&heading_text, left.width.saturating_sub(1))).bold(),
+                left,
+            );
             f.render_widget(Line::from(summary).right_aligned().fg(ACCENT), right);
             let mut x = bar.x;
             for (n, (_, label)) in TABS.iter().enumerate() {
-                let text = if area.width < 40 {
+                let text = if counts
+                    .iter()
+                    .map(|v| v.to_string().len() as u16 + 1)
+                    .sum::<u16>()
+                    + 30
+                    > area.width
+                {
                     format!(" {label} ")
                 } else {
                     format!(" {label} {} ", counts[n])
@@ -393,6 +535,28 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     end -= width + 1;
                 }
             }
+            // Hidden columns take no space, including their gutters.
+            let gap = if area.width < 76 { 1 } else { 2 };
+            let action_width = if tab == 0 && area.width >= 48 { 13 } else { 7 };
+            let reason_width = if area.width >= 56 {
+                (area.width / 4).clamp(17, 32)
+            } else {
+                0
+            };
+            let age_width = if area.width >= 88 && tab != 2 { 6 } else { 0 };
+            let size_width = if area.width >= 68 && tab == 0 { 10 } else { 0 };
+            let mut widths = [3, 1, action_width, reason_width, age_width, size_width];
+            let gaps = widths.iter().filter(|&&w| w > 0).count() as u16 - 1;
+            // The cursor occupies two cells to the left of the checkbox.
+            widths[1] = area.width - 1 - widths.iter().sum::<u16>() - gaps * gap;
+            let row = |cells: [Cell<'static>; 6]| {
+                Row::new(
+                    cells
+                        .into_iter()
+                        .zip(widths)
+                        .filter_map(|(cell, w)| (w > 0).then_some(cell)),
+                )
+            };
             let rows = visible.iter().map(|(idx, item)| {
                 let marker = if selected.contains(idx) {
                     "[x]"
@@ -407,8 +571,11 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 }
                 let color = tint(item);
                 let size = item.size_bytes.map(size).unwrap_or_default();
+                let age = ages.get(&item.oid).map(String::as_str).unwrap_or("");
                 let action = match item.action {
                     Action::Unmerged => "Review".to_owned(),
+                    Action::Move if item.deletable_tree() && action_width == 7 => "M / D".into(),
+                    Action::Move if item.deletable_tree() => "Move / Delete".into(),
                     _ => format!("{:?}", item.action),
                 };
                 let name_color = if item.selectable() {
@@ -416,54 +583,62 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 } else {
                     Color::Gray
                 };
-                Row::new([
+                row([
                     Cell::from(marker).fg(if selected.contains(idx) {
                         ACCENT
                     } else {
                         name_color
                     }),
-                    Cell::from(label).fg(name_color),
+                    Cell::from(fit(&label, widths[1])).fg(name_color),
                     Cell::from(action).style(if item.selectable() {
                         Style::new().fg(color).bold()
                     } else {
                         Style::new().fg(color)
                     }),
-                    Cell::from(reason(item)).fg(if item.edits.is_some() || item.ignored {
+                    Cell::from(fit(
+                        if item.ignored
+                            && item.edits.is_none()
+                            && item.action == Action::Move
+                            && reason_width < 22
+                        {
+                            "Ignored files"
+                        } else {
+                            reason(item)
+                        },
+                        reason_width,
+                    ))
+                    .fg(if item.edits.is_some() || item.ignored {
                         Color::Yellow
                     } else {
                         Color::Gray
                     }),
-                    Cell::from(size).fg(Color::Gray),
+                    Cell::from(Line::from(age.to_owned()).right_aligned()).fg(Color::Gray),
+                    Cell::from(Line::from(size).right_aligned()).fg(Color::Gray),
                 ])
             });
-            let sizes = !narrow && visible.iter().any(|(_, i)| i.size_bytes.is_some());
             let mut table = Table::new(
                 rows,
-                [
-                    Constraint::Length(3),
-                    if narrow {
-                        Constraint::Fill(1)
-                    } else {
-                        Constraint::Percentage(42)
-                    },
-                    Constraint::Length(9),
-                    if narrow {
-                        Constraint::Length(0)
-                    } else {
-                        Constraint::Fill(1)
-                    },
-                    Constraint::Length(if sizes { 10 } else { 0 }),
-                ],
+                widths
+                    .into_iter()
+                    .filter(|&w| w > 0)
+                    .map(Constraint::Length),
             )
-            .column_spacing(2)
+            .column_spacing(gap)
             .highlight_symbol("› ")
             .row_highlight_style(highlight());
             body = list;
             if !short {
                 table = table.header(
-                    Row::new(["", "Name", "Action", "Reason", "Size"])
-                        .fg(ACCENT)
-                        .bold(),
+                    row([
+                        "".into(),
+                        "Name".into(),
+                        "Action".into(),
+                        "Reason".into(),
+                        Line::from("Age").right_aligned().into(),
+                        Line::from("Size").right_aligned().into(),
+                    ])
+                    .fg(ACCENT)
+                    .bold(),
                 );
                 body.y += 1;
                 body.height = body.height.saturating_sub(1);
@@ -478,35 +653,69 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 f.render_widget(Line::from(msg).fg(Color::Gray), body);
             }
             if let Some((_, i)) = visible.get(pos) {
-                let warning = if note.is_empty() { reason(i) } else { &note };
-                let mut lines = vec![Line::from(warning).fg(
-                    if i.edits.is_some()
-                        || i.ignored
-                        || !note.is_empty()
-                        || i.action == Action::Unmerged
-                    {
-                        Color::Yellow
+                let warning = if !note.is_empty() {
+                    note.as_str()
+                } else if i.reason == "tip outside base" || i.action == Action::Unmerged {
+                    if narrow {
+                        "Commit missing from base"
                     } else {
-                        ACCENT
-                    },
-                )];
+                        "Commit missing from base. A squash merge can change its ID."
+                    }
+                } else if i.pr_only && i.action == Action::Move && i.edits.is_none() && !i.ignored {
+                    if narrow {
+                        "Merged PR · Move only"
+                    } else {
+                        "Merged PR. Original commit missing from base. Move only."
+                    }
+                } else if i.deletable_tree() {
+                    if narrow {
+                        "M keeps files · D deletes them"
+                    } else {
+                        "Move keeps files on disk. Delete removes files and keeps branches."
+                    }
+                } else {
+                    reason(i)
+                };
+                let tint = if i.edits.is_some()
+                    || i.ignored
+                    || !note.is_empty()
+                    || i.action == Action::Unmerged
+                {
+                    Color::Yellow
+                } else {
+                    ACCENT
+                };
+                let mut lines = vec![Line::from(fit(warning, detail.width)).fg(tint)];
                 if !short {
-                    lines.push(Line::from(if i.kind == Kind::Branch {
+                    let path = if i.kind == Kind::Branch {
                         format!("{}  /  {}", i.repo.display(), i.name)
                     } else {
                         i.name.clone()
-                    }));
+                    };
+                    lines.push(Line::from(fit(&path, detail.width)));
                 }
-                lines.push(
-                    Line::from(format!(
-                        "{}  {}  ·  base {}",
-                        i.branch.as_deref().unwrap_or("detached"),
-                        i.oid.get(..10).unwrap_or("-"),
-                        i.base
-                    ))
-                    .fg(Color::Gray),
-                );
-                let mut info = Paragraph::new(lines).wrap(Wrap { trim: false });
+                let mut meta = format!("Base {}", base(i));
+                if let Some(age) = ages.get(&i.oid) {
+                    if narrow {
+                        meta.push_str(&format!(" · {age}"));
+                    } else {
+                        meta.push_str(&format!("  ·  commit age {age}"));
+                    }
+                }
+                if narrow && let Some(bytes) = i.size_bytes {
+                    meta.push_str(&format!(" · {}", size(bytes)));
+                }
+                if !narrow {
+                    let oid = i.oid.get(..10).unwrap_or("-");
+                    let free =
+                        usize::from(detail.width).saturating_sub(meta.width() + 7 + oid.len());
+                    if free >= 6 {
+                        let branch = fit(i.branch.as_deref().unwrap_or("detached"), free as u16);
+                        meta.push_str(&format!("  ·  {branch}  {oid}"));
+                    }
+                }
+                lines.push(Line::from(fit(&meta, detail.width)).fg(Color::Gray));
+                let mut info = Paragraph::new(lines);
                 if !short {
                     info = info.block(
                         Block::default()
@@ -518,35 +727,60 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
             }
             let mut keys = footer;
             if !filter && !selected.is_empty() {
-                let (label, color) = if deletes == selected.len() {
+                let (label, color) = if trees_only {
+                    (" M Move ", ACCENT)
+                } else if deletes == selected.len() {
                     (" Enter  Delete ", Color::LightRed)
                 } else {
                     (" Enter  Review ", ACCENT)
                 };
-                let [button, rest] =
-                    Layout::horizontal([Constraint::Length(17), Constraint::Fill(1)]).areas(footer);
-                review_button = Rect::new(button.x, button.y, button.width, 1);
+                let button = Rect::new(footer.x, footer.y, label.len() as u16, 1);
+                review_button = button;
                 f.render_widget(
                     Line::from(label).bg(color).fg(Color::Black).bold(),
                     review_button,
                 );
-                keys = rest;
+                let mut end = button.right();
+                if trees_only {
+                    delete_button = Rect::new(end + 1, button.y, 10, 1);
+                    end = delete_button.right();
+                    f.render_widget(
+                        Line::from(" D Delete ")
+                            .fg(if selected.iter().any(|&idx| items[idx].deletable_tree()) {
+                                Color::LightRed
+                            } else {
+                                Color::DarkGray
+                            })
+                            .bold(),
+                        delete_button,
+                    );
+                }
+                keys = if narrow {
+                    Rect::new(footer.x, footer.y + 1, footer.width, 1)
+                } else {
+                    Rect::new(end + 2, footer.y, footer.right().saturating_sub(end + 2), 1)
+                };
             }
-            let help = if filter {
+            let help = if filter && narrow {
+                "Filter  Enter done  Esc clear"
+            } else if filter {
                 "Type to filter   Enter done   Esc clear"
             } else if narrow && !selected.is_empty() {
-                "a All  x Clear\nTab view  q quit"
+                "a all  x clear  Tab  q quit"
             } else if narrow {
-                "Space select  a All  A All tabs\nTab view   / find   h undo   q quit"
+                "Space select  a all  A tabs\nTab  / find  h undo  q quit"
             } else if available == 0 && selected.is_empty() {
                 "Tab switch   / filter   h undo   q quit"
-            } else if keys.width < 68 {
-                "Space select  Tab switch  / find  h undo  q quit"
+            } else if keys.width < 65 {
+                "Space select  Tab  / find  h undo  q quit"
             } else {
                 "↑↓ move   Space select   Tab switch   / filter   h undo   q quit"
             };
             f.render_widget(Paragraph::new(help).fg(Color::Gray), keys);
         })?;
+        if measuring && !event::poll(Duration::from_millis(120))? {
+            continue;
+        }
         let event = input()?;
         if let Event::Mouse(m) = event
             && m.kind == MouseEventKind::Down(MouseButton::Left)
@@ -558,7 +792,11 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
             continue;
         }
         let clicked_review = matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && review_button.contains(Position::new(m.column,m.row)));
-        if !clicked_review && let Event::Mouse(m) = event {
+        let clicked_delete = matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && delete_button.contains(Position::new(m.column,m.row)));
+        if !clicked_review
+            && !clicked_delete
+            && let Event::Mouse(m) = event
+        {
             if m.kind == MouseEventKind::Down(MouseButton::Left) && !filter {
                 let point = Position::new(m.column, m.row);
                 if let Some(n) = tabs.iter().position(|r| r.contains(point)) {
@@ -582,7 +820,9 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                 continue;
             }
         }
-        let Some(code) = (if clicked_review {
+        let Some(code) = (if clicked_delete {
+            Some(KeyCode::Char('d'))
+        } else if clicked_review {
             Some(KeyCode::Enter)
         } else {
             key(event)
@@ -591,6 +831,9 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
         };
         if code == KeyCode::Char('\x03') {
             return Ok(Choice::Cancel);
+        }
+        if body.is_empty() && !matches!(code, KeyCode::Char('q') | KeyCode::Esc) {
+            continue;
         }
         if filter {
             match code {
@@ -638,10 +881,28 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Choice>
                     note = toggle(&mut selected, idx, items);
                 }
             }
-            KeyCode::Enter if !selected.is_empty() => {
-                let chosen: Vec<_> = selected.iter().map(|i| items[*i].clone()).collect();
-                if review(term, &chosen)? {
-                    return Ok(Choice::Review(chosen));
+            KeyCode::Char('m' | 'M') if !trees_only => note = "Select worktrees to move.".into(),
+            KeyCode::Char('d' | 'D')
+                if !trees_only && (selected.is_empty() || deletes != selected.len()) =>
+            {
+                note = "Select only worktrees or only branches to delete.".into();
+            }
+            KeyCode::Enter | KeyCode::Char('m' | 'M' | 'd' | 'D') if !selected.is_empty() => {
+                let permanent = trees_only && matches!(code, KeyCode::Char('d' | 'D'));
+                let chosen: Vec<_> = selected
+                    .iter()
+                    .map(|i| &items[*i])
+                    .filter(|i| !permanent || i.deletable_tree())
+                    .cloned()
+                    .collect();
+                if chosen.is_empty() {
+                    note = "Move only. Delete needs clean files and a commit in the base.".into();
+                } else if review(term, &chosen, permanent, selected.len() - chosen.len())? {
+                    return Ok(if permanent {
+                        Choice::DeleteTrees(chosen)
+                    } else {
+                        Choice::Review(chosen)
+                    });
                 }
             }
             KeyCode::Enter if available == 0 => note = "Press Tab to switch lists.".into(),
@@ -678,10 +939,7 @@ fn history(term: &mut ratatui::DefaultTerminal) -> Result<Option<Run>> {
                 Constraint::Length(3),
                 Constraint::Length(1),
             ])
-            .areas(f.area().inner(Margin {
-                horizontal: 1,
-                vertical: 0,
-            }));
+            .areas(content(f.area()));
             list_area = list;
             f.render_widget(
                 Line::from("wb  /  Recovery history").fg(ACCENT).bold(),
@@ -695,14 +953,26 @@ fn history(term: &mut ratatui::DefaultTerminal) -> Result<Option<Run>> {
                     let label = run
                         .entries
                         .first()
-                        .map(|e| format!("{:?}  {}", e.item.action, name(&e.item)))
+                        .map(|e| {
+                            if e.state == State::Purged {
+                                format!("Deleted  {}", name(&e.item))
+                            } else {
+                                format!("{:?}  {}", e.item.action, name(&e.item))
+                            }
+                        })
                         .unwrap_or_default();
                     let count = if pending > 0 {
                         format!("{pending} to review")
                     } else {
                         "Finished".into()
                     };
-                    Line::from(format!("{count:<13}  {label:<25}  {}", run.id))
+                    let width = list_area.width.saturating_sub(17);
+                    let text = if width >= 27 + run.id.len() as u16 {
+                        format!("{:<25}  {}", fit(&label, 25), run.id)
+                    } else {
+                        fit(&label, width)
+                    };
+                    Line::from(format!("{count:<13}  {text}"))
                 });
                 f.render_stateful_widget(
                     List::new(lines)
@@ -720,8 +990,14 @@ fn history(term: &mut ratatui::DefaultTerminal) -> Result<Option<Run>> {
                     .unwrap_or_default();
                 f.render_widget(
                     Paragraph::new(format!(
-                        "{}\n{}\nReview every change before restoring this run.",
-                        run.id, path
+                        "{}\n{}\n{}",
+                        fit(&run.id, info.width),
+                        fit(&path, info.width),
+                        if pending(run) == 0 {
+                            "Nothing left to restore."
+                        } else {
+                            "Review changes before restoring."
+                        }
                     )),
                     info,
                 );
@@ -784,7 +1060,12 @@ fn review_undo(term: &mut ratatui::DefaultTerminal, run: &Run) -> Result<bool> {
     dialog(term, "Undo run", Color::LightGreen, lines, vec![], true)
 }
 
-fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> {
+fn review(
+    term: &mut ratatui::DefaultTerminal,
+    chosen: &[Item],
+    permanent: bool,
+    skipped: usize,
+) -> Result<bool> {
     let count = |action| chosen.iter().filter(|i| i.action == action).count();
     let unmerged = count(Action::Unmerged) > 0;
     ensure!(
@@ -795,7 +1076,9 @@ fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> 
     let edits = chosen.iter().any(|i| i.edits.is_some());
     let ignored = chosen.iter().any(|i| i.ignored);
     let n = chosen.len();
-    let label = if unmerged {
+    let label = if permanent {
+        format!("Delete {}", crate::counted(n, "worktree", "worktrees"))
+    } else if unmerged {
         "Delete unmerged".into()
     } else if deletes == n {
         format!("Delete {}", crate::counted(n, "branch", "branches"))
@@ -809,7 +1092,7 @@ fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> 
     } else {
         format!("Apply {n} changes")
     };
-    let color = if deletes > 0 {
+    let color = if deletes > 0 || permanent {
         Color::LightRed
     } else if edits || ignored {
         Color::Yellow
@@ -819,19 +1102,39 @@ fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> 
     let mut lines = Vec::new();
     for item in chosen {
         lines.push(
-            Line::from(format!("{:?}  {}", item.action, item.name))
-                .fg(tint(item))
-                .bold(),
+            Line::from(format!(
+                "{}  {}",
+                if permanent {
+                    "Delete".into()
+                } else {
+                    format!("{:?}", item.action)
+                },
+                name(item)
+            ))
+            .fg(if permanent {
+                Color::LightRed
+            } else {
+                tint(item)
+            })
+            .bold(),
         );
+        if item.kind != Kind::Branch {
+            lines.push(Line::from(item.name.clone()));
+        }
         let location = if item.kind == Kind::Branch {
             item.repo.display().to_string()
         } else {
             item.branch.as_deref().unwrap_or("detached").to_owned()
         };
         lines.push(
-            Line::from(format!("  {location}  ·  {}  ·  {}", item.oid, item.base)).fg(Color::Gray),
+            Line::from(format!(
+                "  {location}  ·  {}  ·  {}",
+                item.oid.get(..10).unwrap_or("-"),
+                base(item)
+            ))
+            .fg(Color::Gray),
         );
-        if item.edits.is_some() || item.action == Action::Archive {
+        if item.edits.is_some() || item.ignored || item.pr_only || item.action == Action::Archive {
             lines.push(Line::from(format!("  {}", reason(item))).fg(tint(item)));
         }
         lines.push(Line::default());
@@ -849,6 +1152,32 @@ fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> 
         .collect::<Vec<_>>()
         .join("    ");
         warnings.push(Line::from(totals).fg(ACCENT).bold());
+    }
+    if permanent {
+        if let Some(bytes) = chosen
+            .iter()
+            .map(|item| item.size_bytes)
+            .sum::<Option<u64>>()
+        {
+            warnings.push(Line::from(format!("{} in selected folders", size(bytes))).fg(ACCENT));
+        }
+        if skipped > 0 {
+            warnings.push(
+                Line::from(format!(
+                    "Skipping {} · move only",
+                    crate::counted(skipped, "worktree", "worktrees")
+                ))
+                .yellow(),
+            );
+        }
+        warnings.push(
+            Line::from("No undo. Branches stay. Press → to choose Delete.")
+                .light_red()
+                .bold(),
+        );
+    } else if count(Action::Move) > 0 {
+        warnings
+            .push(Line::from("Move keeps files in .woodbin and frees no disk space.").fg(ACCENT));
     }
     if edits || ignored {
         let warning = match (edits, ignored) {
@@ -874,7 +1203,14 @@ fn review(term: &mut ratatui::DefaultTerminal, chosen: &[Item]) -> Result<bool> 
                 .bold(),
         );
     }
-    dialog(term, &label, color, lines, warnings, !unmerged)
+    dialog(
+        term,
+        &label,
+        color,
+        lines,
+        warnings,
+        !unmerged && !permanent,
+    )
 }
 
 fn dialog(
@@ -895,12 +1231,20 @@ fn dialog(
         let mut can_confirm = false;
         let mut page = 1;
         term.draw(|f| {
-            let area = f.area().inner(Margin {
-                horizontal: 1,
-                vertical: 0,
-            });
+            let area = content(f.area());
             let warning_height = notice.line_count(area.width.max(1)) as u16;
-            if area.width < 34.max(label.len() as u16 + 20) || area.height < 6 + warning_height {
+            let compact = area.width < label.len() as u16 + 20;
+            let action = if compact {
+                format!(" ↵ {label} ")
+            } else {
+                format!(" Enter  {label} ")
+            };
+            let header_height = if area.height >= 8 + warning_height {
+                2
+            } else {
+                1
+            };
+            if area.width < 11 + action.width() as u16 || area.height < 4 + warning_height {
                 f.render_widget(
                     Paragraph::new("Enlarge terminal or press Esc.").wrap(Wrap { trim: true }),
                     area,
@@ -909,8 +1253,8 @@ fn dialog(
             }
             can_confirm = true;
             let [header, body, warning, buttons] = Layout::vertical([
-                Constraint::Length(2),
-                Constraint::Min(3),
+                Constraint::Length(header_height),
+                Constraint::Min(2),
                 Constraint::Length(warning_height),
                 Constraint::Length(1),
             ])
@@ -933,12 +1277,11 @@ fn dialog(
             f.render_widget(Line::from(title).fg(ACCENT).bold(), header);
             f.render_widget(details.clone().scroll((offset, 0)), body);
             f.render_widget(&notice, warning);
-            let action = format!(" Enter  {label} ");
             // A double-click on Review should land on Back, never on Delete.
             let [back, _, submit] = Layout::horizontal([
                 Constraint::Length(10),
                 Constraint::Min(1),
-                Constraint::Length(action.len() as u16),
+                Constraint::Length(action.width() as u16),
             ])
             .areas(buttons);
             yes = submit;
@@ -979,7 +1322,10 @@ fn dialog(
         {
             let point = Position::new(m.column, m.row);
             if yes.contains(point) {
-                return Ok(true);
+                if confirm {
+                    return Ok(true);
+                }
+                confirm = true;
             }
             if no.contains(point) {
                 return Ok(false);
@@ -997,5 +1343,35 @@ fn dialog(
             Some(KeyCode::PageDown) => offset = offset.saturating_add(page),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn compact_names_fit_real_terminal_cells() {
+        for name in [
+            "project/feature-20261230",
+            "古い作業ディレクトリ",
+            "a👩🏽‍💻e\u{301}xyz",
+        ] {
+            for w in 0..=name.width() as u16 {
+                let shortened = fit(name, w);
+                assert!(shortened.width() <= usize::from(w));
+                if let Some((left, right)) = shortened.split_once('…') {
+                    assert!(name.starts_with(left) && name.ends_with(right));
+                    assert!(name.grapheme_indices(true).any(|(i, _)| i == left.len()));
+                    assert!(
+                        right.is_empty()
+                            || name
+                                .grapheme_indices(true)
+                                .any(|(i, _)| i == name.len() - right.len())
+                    );
+                }
+            }
+        }
+        assert_eq!(fit("project-2026", 9), "proj…2026");
     }
 }

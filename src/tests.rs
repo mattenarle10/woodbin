@@ -711,3 +711,33 @@ fn recover_253_branches_after_gc() {
     }
     git(&f.repo, &["fsck", "--full"]).unwrap();
 }
+
+#[test]
+fn delete_refuses_unsafe_selections_before_moving_anything() {
+    let f = Fixture::new();
+    let p = f.tree("clean");
+    let q = f.tree("edited");
+    fs::write(q.join("file"), "unfinished").unwrap();
+    let clean = f.get(&p);
+    let mut pr = clean.clone();
+    pr.pr_only = true;
+    let mut ignored = clean.clone();
+    ignored.ignored = true;
+    for blocked in [f.get(&q), pr, ignored, f.get(&f.repo)] {
+        assert!(
+            delete_trees(
+                &[clean.clone(), blocked],
+                std::slice::from_ref(&f.root),
+                &Options::default()
+            )
+            .is_err()
+        );
+        assert!(p.exists() && q.exists());
+    }
+    fs::write(p.join("late"), "edited during review").unwrap();
+    assert!(delete_trees(&[clean], std::slice::from_ref(&f.root), &Options::default()).is_err());
+    assert_eq!(
+        fs::read_to_string(p.join("late")).unwrap(),
+        "edited during review"
+    );
+}

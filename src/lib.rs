@@ -361,9 +361,17 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     }
     ensure!(report.errors.is_empty(), "incomplete scan");
     if interactive {
-        let chosen = match ui::pick(rows)? {
+        let chosen = match ui::pick(&mut report.items)? {
             ui::Choice::Cancel => return Ok(()),
             ui::Choice::Undo(run) => return restore_picked(run),
+            ui::Choice::DeleteTrees(items) => {
+                recovery::delete_trees(&items, &roots, opts)?;
+                say!(
+                    "Deleted {}. Branches kept.",
+                    counted(items.len(), "worktree", "worktrees")
+                );
+                return Ok(());
+            }
             ui::Choice::Review(items) => items,
         };
         let run = recovery::apply(&chosen, &roots, opts)?;

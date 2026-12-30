@@ -87,13 +87,20 @@ with tempfile.TemporaryDirectory() as temp:
     git("worktree", "add", "-q", "--detach", str(tree))
     terminal([], [(b"Space", b"h"), (b"previous", b"h"), (b"Space", b"q")])
     assert tree.is_dir()
-    terminal(["clean"], [(b"Space", b" \r"), (b"Move 1 worktree", b"\x1b"), (b"Review", b"q")])
+    terminal(["clean"], [(b"Space", b" \r"), (b"Move 1 worktree", b"\x1b"), (b"M Move", b"q")])
     terminal([], [(b"Space", b"\x03")])
     terminal([], [(b"Space", b"/"), (b"filter", b"missing\r"), (b"No matches", b"q")])
     terminal([], [(b"Worktrees", (30, 120)), (b"Space", b"q")], size=(9, 36))
+    # Long paths must never push the base or action buttons out of view.
+    terminal([], [(b"Base main", b" "), (b"D Delete", b"d"), (b"No undo", b"\r"),
+                  (b"M Move", b"q")], size=(9, 36))
+    terminal([], [(b"Space", b" "), (b"Base main", (12, 60)), (b"q quit", (22, 160)),
+                  (b"commit age", b"q")], size=(18, 80))
+    terminal([], [(b"Enlarge", b"q")], size=(6, 28))
+    assert tree.is_dir()
     # SGR mouse coordinates start at one. Select and cancel via the first row.
     terminal(["."], [(b"Space", b"\x1b[<0;9;9M\x1b[<0;9;9m"), (b"[x]", b"\r"),
-                     (b"Move 1 worktree", b"\x1b"), (b"Review", b"q")])
+                     (b"Move 1 worktree", b"\x1b"), (b"M Move", b"q")])
     terminal([], [(b"Worktrees", b"\x1b[<0;18;6M\x1b[<0;18;6m"), (b"Checked out", b" "), (b"Can't select", b"q")])
     terminal(["undo"], [(b"No previous runs", b"q")])
     assert tree.is_dir() and not (root / "state").exists()
@@ -153,3 +160,26 @@ with tempfile.TemporaryDirectory() as temp:
     git("show-ref", "--verify", "--quiet", "refs/heads/done-two")
     print("PASS: bulk selection and recovery")
     print("PASS: keyboard, mouse, filter, resize, cancellation, move, undo picker and explicit ID")
+
+    # Worktree deletion is opt-in. Enter backs out unless Delete has focus.
+    first, second, ignored = (root / name for name in ("first", "second", "ignored"))
+    git("worktree", "add", "-q", "-b", "keep-this-branch", str(first))
+    git("worktree", "add", "-q", "--detach", str(second))
+    git("worktree", "add", "-q", "--detach", str(ignored))
+    (repo / ".git/info/exclude").write_text("cache-file\n")
+    (ignored / "cache-file").write_text("keep")
+    terminal([], [(b"Base main", b"a"), (b"4 selected", b"D"),
+                  (b"Delete 2 worktrees", b"\r"), (b"M Move", b"q")])
+    assert first.exists() and second.exists()
+    terminal([], [(b"Space", b"/linked\ra"), (b"1 selected", b"d"),
+                  (b"Move only. Delete needs", b"m"), (b"Move 1 worktree", b"\x1b"),
+                  (b"M Move", b"q")])
+    terminal([], [(b"commit age", b"a"), (b"in files", b"d"),
+                  (b"Skipping 2", b"\x1b[C"), (b"Enter  Delete 2 worktrees", b"\r")])
+    assert not first.exists() and not second.exists()
+    assert (ignored / "cache-file").read_text() == "keep"
+    assert (tree / "note").read_text() == "unfinished"
+    git("show-ref", "--verify", "--quiet", "refs/heads/keep-this-branch")
+    runs = json.loads(subprocess.check_output([wb, "history", "--json"], cwd=repo, env=env))
+    assert any([e["state"] for e in r["entries"]] == ["Purged", "Purged"] for r in runs)
+    print("PASS: permanent deletion, cancel, retained branches and move-only rows")

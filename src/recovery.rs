@@ -382,6 +382,21 @@ fn bundle_stamp(file: &Path) -> Result<(u64, u64, u64, i64, i64)> {
     Ok((m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()))
 }
 
+// Keep the same journal and final Git checks as a move followed by wb purge.
+pub fn delete_trees(items: &[Item], roots: &[PathBuf], opts: &Options) -> Result<()> {
+    ensure!(
+        items.iter().all(Item::deletable_tree),
+        "select only clean, merged worktrees"
+    );
+    let mut run = apply(items, roots, opts)?;
+    recover(&mut run, true).with_context(|| {
+        format!(
+            "Deletion incomplete. Check wb history and use wb undo {} for remaining moves.",
+            run.id
+        )
+    })
+}
+
 pub fn apply(items: &[Item], roots: &[PathBuf], opts: &Options) -> Result<Run> {
     ensure!(!items.is_empty(), "nothing selected");
     ensure!(
