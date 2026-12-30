@@ -131,6 +131,47 @@ impl Checks {
     }
 }
 
+pub fn update() -> Result<()> {
+    use std::io::{self, Write};
+    let releases = query(
+        &std::env::current_dir()?,
+        &[
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            "repos/mattenarle10/woodbin/releases?per_page=100",
+        ],
+    )
+    .context("could not check releases with gh")?;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+    let latest = releases
+        .as_array()
+        .context("unexpected release list")?
+        .iter()
+        .filter(|r| r["draft"] == false && r["prerelease"] == false)
+        .filter_map(|r| {
+            r["tag_name"]
+                .as_str()?
+                .strip_prefix('v')?
+                .parse::<semver::Version>()
+                .ok()
+        })
+        .filter(|v| v.pre.is_empty())
+        .max();
+    let mut out = io::stdout().lock();
+    match latest {
+        Some(v) if v > current => writeln!(
+            out,
+            "Update available  {current} → {v}\nhttps://github.com/mattenarle10/woodbin/releases/tag/v{v}"
+        )?,
+        Some(_) => writeln!(out, "Woodbin {current} · No newer stable release.")?,
+        None => writeln!(out, "Woodbin {current} · No stable release published yet.")?,
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

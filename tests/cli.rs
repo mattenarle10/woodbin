@@ -284,3 +284,36 @@ fn workspace_skips_only_the_empty_uv_sdist_marker() {
     fs::rename(bucket, cache.join("project")).unwrap();
     scan(root.path()).assert().failure();
 }
+
+#[test]
+fn update_shows_only_newer_stable_versions() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir().unwrap();
+    let gh = temp.path().join("gh");
+    fs::write(
+        &gh,
+        r#"#!/bin/sh
+test "$1" = api && test "$5" = GET || exit 2
+printf '%s' "$RELEASES"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let check = |json: &str| {
+        let out = Command::new(cargo_bin("wb"))
+            .arg("update")
+            .env("PATH", temp.path())
+            .env("RELEASES", json)
+            .assert()
+            .success();
+        String::from_utf8(out.get_output().stdout.clone()).unwrap()
+    };
+    assert!(check("[]").contains("No stable release"));
+    let msg = check(
+        r#"[{"tag_name":"v8.0.0","draft":true,"prerelease":false},{"tag_name":"v6.0.0","draft":false,"prerelease":true},{"tag_name":"v1.10.0","draft":false,"prerelease":false},{"tag_name":"v1.9.9","draft":false,"prerelease":false}]"#,
+    );
+    assert!(msg.contains("/releases/tag/v1.10.0"));
+    assert!(
+        check(r#"[{"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#).contains("No newer")
+    );
+}

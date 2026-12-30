@@ -42,6 +42,8 @@ enum Cmd {
     /// Install the Woodbin skill for Codex or Claude Code
     #[command(subcommand)]
     Skills(skills::Skills),
+    /// Check GitHub for a newer release and show its download link
+    Update,
     /// List recovery journals
     History {
         #[arg(long)]
@@ -378,6 +380,7 @@ fn execute() -> Result<()> {
         Cmd::Scan(o) => inspect(&o, false),
         Cmd::Clean(o) => inspect(&o, true),
         Cmd::Skills(cmd) => skills::run(cmd),
+        Cmd::Update => github::update(),
         Cmd::History { json } => {
             let runs = Run::history()?;
             if json {
