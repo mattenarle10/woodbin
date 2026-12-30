@@ -1,0 +1,29 @@
+[package]
+name = "woodbin"
+version = "0.2.0"
+edition = "2024"
+description = "Inspect Git worktrees, quarantine checkouts and recover local branches"
+license = "MIT"
+keywords = ["git", "worktree", "cleanup", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+walkdir = "2"
+libc = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2"
+proptest = "1"
+criterion = { version = "0.7", default-features = false }
+
+[[bench]]
+name = "inventory"
+harness = false
