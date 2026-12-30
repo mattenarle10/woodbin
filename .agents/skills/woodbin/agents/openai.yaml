@@ -1,0 +1,4 @@
+interface:
+  display_name: "Woodbin"
+  short_description: "Review Git worktrees and local branch cleanup"
+  default_prompt: "Use $woodbin to review worktrees without changing my repositories."
