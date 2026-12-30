@@ -110,6 +110,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Vec<Ite
             ])
             .fg(color)
         });
+        let show_sizes = visible.iter().any(|(_, item)| item.size_bytes.is_some());
         let table = Table::new(
             rows,
             [
@@ -118,7 +119,7 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &[Item]) -> Result<Vec<Ite
                 Constraint::Percentage(24),
                 Constraint::Length(10),
                 Constraint::Fill(1),
-                Constraint::Length(10),
+                Constraint::Length(if show_sizes { 10 } else { 0 }),
             ],
         )
         .header(Row::new(["", "Repo", "Name", "Action", "Reason", "Size"]).bold())

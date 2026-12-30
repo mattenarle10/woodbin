@@ -162,6 +162,10 @@ fn print_row(item: &Item) -> Result<()> {
     );
     Ok(())
 }
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     ensure!(
         !interactive || !(opts.quick || opts.json || opts.markdown),
@@ -173,7 +177,10 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
     settings.progress = interactive || (plain && io::stderr().is_terminal() && !opts.quick);
     let opts = &settings;
     if interactive {
-        eprintln!("Inspecting {} repositories…", repos.len());
+        eprintln!(
+            "Inspecting {}…",
+            counted(repos.len(), "repository", "repositories")
+        );
     }
     // lsof can be slower than an entire inventory. Do not emit or select
     // candidates until both the Git checks and the process snapshot finish.
@@ -279,10 +286,18 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
             eprintln!("{e}")
         }
         say!(
-            "{} repositories · {} registrations · {} branches · {} selectable",
-            repos.len(),
-            rows.iter().filter(|i| i.kind != Kind::Branch).count(),
-            rows.iter().filter(|i| i.kind == Kind::Branch).count(),
+            "{} · {} · {} · {} selectable",
+            counted(repos.len(), "repository", "repositories"),
+            counted(
+                rows.iter().filter(|i| i.kind != Kind::Branch).count(),
+                "registration",
+                "registrations"
+            ),
+            counted(
+                rows.iter().filter(|i| i.kind == Kind::Branch).count(),
+                "branch",
+                "branches"
+            ),
             rows.iter().filter(|i| i.selectable()).count()
         );
     }
@@ -303,8 +318,8 @@ fn inspect(opts: &Options, interactive: bool) -> Result<()> {
         confirm(&format!("apply {}", chosen.len()))?;
         let run = recovery::apply(&chosen, &roots, opts)?;
         say!(
-            "Completed {} actions. Restore with wb undo {}",
-            run.entries.len(),
+            "Completed {}. Restore with wb undo {}",
+            counted(run.entries.len(), "action", "actions"),
             run.id
         );
     }
