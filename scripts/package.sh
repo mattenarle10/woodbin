@@ -26,7 +26,7 @@ files=("$archive")
 if [[ $# == 0 ]]; then
     files+=("$source_archive")
     tar -czf "target/dist/$source_archive" "${shared[@]}" .gitignore .github/actionlint.yaml .github/workflows/*.yml \
-        Cargo.toml Cargo.lock src/*.rs src/bin/*.rs tests/*.rs benches/*.rs \
+        Cargo.toml Cargo.lock package.json scripts/wb.cjs src/*.rs src/bin/*.rs tests/*.rs benches/*.rs \
         scripts/*.py scripts/*.sh scripts/qa.Dockerfile
 fi
 cd target/dist

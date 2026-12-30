@@ -1,0 +1,18 @@
+{
+  "name": "woodbin",
+  "version": "0.2.3",
+  "description": "Review Git worktrees and clean up local branches",
+  "license": "MIT",
+  "repository": "github:mattenarle10/woodbin",
+  "bin": { "wb": "scripts/wb.cjs" },
+  "os": ["darwin", "linux"],
+  "files": [
+    "scripts/wb.cjs",
+    "Cargo.toml",
+    "Cargo.lock",
+    "src",
+    "benches",
+    ".agents/skills/woodbin",
+    ".claude/skills/woodbin"
+  ]
+}

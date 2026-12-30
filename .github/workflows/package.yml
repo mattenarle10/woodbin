@@ -25,6 +25,15 @@ jobs:
       - run: cmp .agents/skills/woodbin/SKILL.md .claude/skills/woodbin/SKILL.md
       - run: cargo test --release --locked -- --include-ignored
       - run: bash scripts/package.sh
+      - name: Test npx and both bundled skills
+        if: runner.os == 'Linux'
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "$(cargo pkgid | awk -F '[#@]' '{print $NF}')"
+          pkg=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
+          cd "$(mktemp -d)"
+          npx --offline --yes "file:$RUNNER_TEMP/$pkg" skills install --project
+          cmp .agents/skills/woodbin/SKILL.md "$GITHUB_WORKSPACE/.agents/skills/woodbin/SKILL.md"
+          cmp .claude/skills/woodbin/SKILL.md "$GITHUB_WORKSPACE/.claude/skills/woodbin/SKILL.md"
       - run: python3 scripts/test-terminal.py
       - run: python3 scripts/bench.py --profile smoke --runs 1 --full
       - name: Test both commands from the native archive
