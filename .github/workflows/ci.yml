@@ -1,22 +1,72 @@
-name: Test
-on: [push, pull_request]
+name: Test and package
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: woodbin-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   check:
-    strategy:
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    uses: ./.github/workflows/package.yml
+
+  audit:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    uses: ./.github/workflows/audit.yml
+
+  candidate:
+    needs: [check, audit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: git --version && lsof -v && rustc --version
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: cmp .agents/skills/woodbin/SKILL.md .claude/skills/woodbin/SKILL.md
-      - run: cargo build --locked --release
-      - run: python3 scripts/test-terminal.py
-      - run: python3 scripts/bench.py --profile smoke --runs 1 --full
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: target/dist
+      - name: Check the archive set, version and checksums
+        run: python3 scripts/verify-dist.py
+      - uses: actions/attest@v4
+        with:
+          subject-path: target/dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: woodbin-${{ github.sha }}
+          path: target/dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    needs: candidate
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: woodbin-${{ github.sha }}
+          path: dist
+      - name: Prepare a draft for manual review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c ./*.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes --title "Woodbin $GITHUB_REF_NAME" \
+            ./*.tar.gz ./*.sha256

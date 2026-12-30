@@ -30,8 +30,33 @@ docker run --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges \
 
 Run `cargo audit --deny warnings` with cargo-audit 0.23.0. The [benchmark guide](BENCHMARKS.md) covers the longer timing and concurrency checks.
 
-## Release candidates
+## Scan limits
 
-Run `bash scripts/package.sh` for local binary and source archives with separate checksums. The manual workflow builds on Linux and macOS and requests [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations). It does not publish a release. GitHub provenance and Apple Developer ID signing are separate steps.
+Woodbin caps output from each child process at 64 MiB. It waits up to 15 seconds for `lsof`, 60 seconds for ordinary Git and GitHub calls, and 15 minutes for bundle and recovery operations.
 
-After a public tag exists, run `python3 scripts/formula.py OWNER/REPO VERSION SHA256` with the source archive digest. The script prints a Homebrew formula for review. Use `cargo package --locked` to check the crate before publication.
+## Build pipeline
+
+[GitHub Actions](https://github.com/mattenarle10/woodbin/actions/workflows/ci.yml) runs the platform checks on pushes and pull requests. To repeat them, choose **Run workflow** on `main`.
+
+1. Linux and Intel macOS run formatting, Clippy, all Rust tests, a terminal session, and a mixed scan. Each runner tests the two commands from its native archive. The Mac runner also builds for Apple Silicon and checks both binaries with `lipo`.
+2. On `main` and version tags, the dependency audit must pass before packaging can finish. Pull requests can run tests without release permissions.
+3. The candidate job checks the archive names, SHA-256 digests, executable permissions, and source files. GitHub records [build provenance](https://github.com/actions/attest). The combined artifact is named `woodbin-COMMIT_SHA`.
+4. Only a pushed tag matching the Cargo version, such as `v0.2.0`, can create a draft release. Review the artifacts before publishing. A normal push to `main` creates no tag or release.
+
+### Verify a candidate
+
+From a checkout of the exact commit, set `run` to the Actions run ID from the URL. Use a fresh directory for each download.
+
+```sh
+sha=$(git rev-parse HEAD)
+out=$(mktemp -d)
+gh run download "$run" -n "woodbin-$sha" -D "$out"
+(cd "$out" && shasum -a 256 -c ./*.sha256)
+for file in "$out"/*.tar.gz; do
+  gh attestation verify "$file" --repo mattenarle10/woodbin --source-digest "$sha"
+done
+```
+
+Run the Apple Silicon build on Apple hardware before release. GitHub provenance does not include Apple Developer ID signing. Use `bash scripts/package.sh` for local archives. Use `cargo package --locked` to check the crate.
+
+After publishing a tag, use `python3 scripts/formula.py OWNER/REPO VERSION SHA256` to draft a Homebrew formula. Supply the checksum of the GitHub tag tarball referenced in the formula. The separately packaged source archive has a different digest.
