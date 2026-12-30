@@ -2,11 +2,11 @@
 
 [Watch the 19-second recording](media/woodbin.mp4) · [Animated preview](media/woodbin.gif) · [Recovery guide](RECOVERY.md)
 
-In the recording, `landing` has one ignored file, `search` has an unfinished edit and `sync` is locked. Woodbin offers to move only `landing`. The ignored file travels with the checkout. You can read it again after undo.
+Only `landing` can move. The other linked worktrees have an unfinished edit (`search`) and a Git lock (`sync`). After undo, the demo prints the contents of an ignored file from `landing`.
 
 ## 1. Make a disposable project
 
-Use a terminal with Git, `lsof` and [Woodbin](../README.md#start-here) installed. Run each step in the same shell. The example creates a new temporary directory. It leaves your existing repos alone.
+Use a terminal with Git, `lsof`, and [Woodbin](../README.md#start-here) installed. Run each step in the same shell. All four checkouts live in a new temporary directory.
 
 ```sh
 demo=$(mktemp -d)
@@ -34,7 +34,7 @@ wb scan "$demo/notes"
 | Checkout | Expected decision | Reason |
 | --- | --- | --- |
 | notes | Keep | Primary checkout |
-| landing | Move | Integrated tip and one ignored file. Purge stays blocked. |
+| landing | Move | The tip matches `main`. One file is ignored. Purge stays blocked. |
 | search | Keep | Tracked edit |
 | sync | Keep | Git lock |
 
@@ -43,10 +43,10 @@ If the result differs, read the reason before you continue. A shell with its wor
 ## 3. Move one checkout
 
 ```sh
-wb clean "$demo/notes"
+wb "$demo/notes"
 ```
 
-1. Highlight `landing` and press `Space`.
+1. Click `landing` or highlight it and press `Space`.
 2. Press `Enter`. Check that the only selected path ends in `/landing` inside the demo directory.
 3. Type `apply 1` to confirm. Save the recovery ID from the terminal.
 
@@ -54,7 +54,9 @@ The checkout now lives under `.woodbin` beside its original location. This move 
 
 ## 4. Undo the move
 
-Run `wb undo RUN_ID` with the ID from step 3. Verify the path and type the confirmation shown by Woodbin. If you lost the ID, use `wb history` to find it.
+1. Run `wb undo` and choose the run from step 3.
+2. Press `Enter` to check the original and stored paths. Type `undo` to restore the checkout.
+3. Check the files and the Git lock.
 
 ```sh
 cat "$demo/landing/cache/note.txt"
@@ -62,7 +64,7 @@ cat "$demo/search/todo.md"
 git -C "$demo/notes" worktree list
 ```
 
-You should see the ignored note, the unfinished edit and all four checkouts. The lock on `sync` should still be there. The demo directory remains available for inspection.
+You should see the ignored note, the unfinished edit, and all four checkouts. The lock on `sync` should still be there. The demo directory remains available for inspection.
 
 ## Record a fresh demo
 
@@ -73,4 +75,4 @@ cargo build --locked --release
 uv run --script scripts/demo.py
 ```
 
-The script runs the release binary in a temporary Git repo through a pseudo-terminal. It records the review, confirmation and undo. It renders the captured text with captions and pauses for readability. It replaces both files in `docs/media`. It checks the restored note and verifies that the other checkouts remain in place.
+The recorder runs the real CLI in a temporary repo, checks the restored note, and replaces both files in `docs/media`. It uses Menlo for the terminal and captions. Your terminal still uses your own font.
