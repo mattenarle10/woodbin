@@ -74,10 +74,17 @@ def fixture(base, count, repositories, mixed=False, files=0):
             git(tree, "checkout", "-q", "--detach", "main")
         return str(tree), {0: "move", 1: "move", 2: "move", 3: "move", 5: "move", 7: "move", 8: "archive"}.get(case, "keep")
 
+    def add_group(group):
+        # Concurrent worktree adds can read a sibling's half-written commondir.
+        return dict(map(add, group))
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         mains = list(pool.map(create, range(repositories)))
         jobs = [(mains[k % repositories], k // repositories) for k in range(repositories, count)]
-        expected = dict(pool.map(add, jobs))
+        groups = (jobs[i::repositories] for i in range(repositories))
+        expected = {}
+        for group in pool.map(add_group, groups):
+            expected.update(group)
     expected.update({str(main): "keep" for main in mains})
     branches = {(str(main), "main"): "keep" for main in mains}
     ignored = set()
