@@ -8,6 +8,7 @@ source_archive="woodbin-$version-source.tar.gz"
 mkdir -p target/dist
 export COPYFILE_DISABLE=1
 shared=(README.md LICENSE BENCHMARKS.md ROADMAP.md CONTRIBUTING.md
+        docs/DEMO.md docs/RECOVERY.md docs/media/woodbin.gif docs/media/woodbin.mp4
         .agents/skills/woodbin/SKILL.md .agents/skills/woodbin/agents/openai.yaml
         .claude/skills/woodbin/SKILL.md)
 tar -czf "target/dist/$archive" "${shared[@]}" -C target/release wb woodbin
