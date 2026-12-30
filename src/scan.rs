@@ -163,6 +163,39 @@ fn discover_common(p: &Path) -> Result<PathBuf> {
     }
 }
 
+// uv puts an empty .git file in its source cache to stop Git walking upward.
+// Recognize it only during workspace discovery, never for an explicit checkout.
+fn uv_cache_marker(dir: &Path) -> bool {
+    let Some(version) = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("sdists-v"))
+    else {
+        return false;
+    };
+    if version.is_empty()
+        || !version.bytes().all(|b| b.is_ascii_digit())
+        || !dir
+            .join(".git")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == 0)
+    {
+        return false;
+    }
+    let Some(parent) = dir.parent() else {
+        return false;
+    };
+    let tag = parent.join("CACHEDIR.TAG");
+    const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    use std::io::Read;
+    let mut header = [0; SIGNATURE.len()];
+    tag.symlink_metadata().is_ok_and(|m| m.is_file())
+        && fs::File::open(tag)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .is_ok()
+        && header == SIGNATURE
+}
+
 pub fn discover(roots: &[PathBuf], opts: &Options) -> Result<Vec<PathBuf>> {
     let mut repos = HashSet::new();
     let mut candidates = Vec::new();
@@ -209,7 +242,9 @@ pub fn discover(roots: &[PathBuf], opts: &Options) -> Result<Vec<PathBuf>> {
             }
             if p.join(".git").try_exists()? {
                 iter.skip_current_dir();
-                candidates.push(p.to_owned());
+                if !uv_cache_marker(p) {
+                    candidates.push(p.to_owned());
+                }
             }
         }
     }

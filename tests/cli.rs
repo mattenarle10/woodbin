@@ -218,3 +218,33 @@ fn shortcuts_keep_pipes_read_only_and_allow_command_named_paths() {
     assert!(!root.path().join("state").exists());
     git(&path, &["show-ref", "--verify", "refs/heads/done"]);
 }
+
+#[test]
+fn workspace_skips_only_the_empty_uv_sdist_marker() {
+    let root = tempdir().unwrap();
+    let repo = fixture();
+    fs::rename(repo.path(), root.path().join("good")).unwrap();
+    let cache = root.path().join("cache");
+    let bucket = cache.join("sdists-v9");
+    fs::create_dir_all(&bucket).unwrap();
+    let marker = bucket.join(".git");
+    fs::write(&marker, "").unwrap();
+    let scan = |path: &Path| {
+        let mut cmd = Command::new(cargo_bin("wb"));
+        cmd.args(["scan", "--quick", "--json"]).arg(path);
+        cmd
+    };
+    scan(root.path()).assert().failure();
+    fs::write(
+        cache.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n# uv",
+    )
+    .unwrap();
+    scan(root.path()).assert().success();
+    scan(&bucket).assert().failure();
+    fs::write(&marker, "gitdir: ../missing").unwrap();
+    scan(root.path()).assert().failure();
+    fs::write(&marker, "").unwrap();
+    fs::rename(bucket, cache.join("project")).unwrap();
+    scan(root.path()).assert().failure();
+}
