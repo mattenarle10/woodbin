@@ -6,7 +6,7 @@ The demo moves `landing` and leaves `search` with its unfinished edit. A Git loc
 
 ## 1. Make a disposable project
 
-Use a terminal with Git, `lsof`, and [Woodbin](../README.md#start-here) installed. Run each step in the same shell. All four checkouts live in a new temporary directory.
+Use a terminal with Git, `lsof`, and [Woodbin](../README.md#install) installed. Run each step in the same shell. All four checkouts live in a new temporary directory.
 
 ```sh
 demo=$(mktemp -d)
@@ -35,7 +35,7 @@ wb scan "$demo/notes"
 | --- | --- | --- |
 | notes | Keep | Primary checkout |
 | landing | Move | The tip matches `main`. One file is ignored. Purge stays blocked. |
-| search | Move ! | One tracked edit. Leave this row unchecked. |
+| search | Move | One tracked edit. Leave this row unchecked. |
 | sync | Keep | Git lock |
 
 If the result differs, read the reason before you continue. A shell with its working directory inside a checkout can keep it active.

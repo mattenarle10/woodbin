@@ -151,7 +151,7 @@ def record(base, video):
         enter("wb")
         wait_for("Space select")
         assert "Locked" in "\n".join(screen.display)
-        assert "Purge blocked" in "\n".join(screen.display[3:12])
+        assert "Includes ignored files" in "\n".join(screen.display[3:12])
         hold(24)
         caption = (2, "Move landing with its ignored files", "Space", "Select landing. Leave search and sync alone.")
         os.write(master, b" ")

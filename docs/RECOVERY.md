@@ -13,7 +13,7 @@ If you already have the ID, use `wb undo RUN_ID` and type the full confirmation.
 | Delete or Unmerged | A verified Git bundle for the selected branches in that repo | Restores the original tip under the original name if free |
 | Purge | The journal, branch backups, and archived registrations | Skips permanently removed checkouts |
 
-**Never purge a checkout you still need.** Undo cannot bring its files back after a successful purge. Ignored files block purge. If you moved a checkout with edits, Woodbin blocks purge for that run even if you later clean the checkout. Restore it first. Quarantined files still take up disk space.
+**Never purge a checkout you still need.** Undo cannot bring its files back after a successful purge. Ignored files block purge. If you moved a checkout with edits, Woodbin blocks purge for that run even if you later clean the checkout. Restore it first. Moved files still take up disk space.
 
 ## If cleanup stops halfway
 
