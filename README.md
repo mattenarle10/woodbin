@@ -9,7 +9,7 @@
   <a href="#cleanup">Cleanup</a> ·
   <a href="docs/RECOVERY.md">Undo</a> ·
   <a href="#codex-and-claude-code">Agent skills</a> ·
-  <a href="docs/media/woodbin.mp4">Watch the demo</a>
+  <a href="https://woodbin-site.vercel.app/">Watch the 16-second demo</a>
 </p>
 
 <p align="center">
@@ -22,11 +22,13 @@
 
 ## Install
 
+[Copy an install command](https://woodbin-site.vercel.app/#install) or use Homebrew below.
+
 ### Homebrew
 
 ```sh
 brew install mattenarle10/tap/woodbin
-wb
+wb scan
 ```
 
 ### Other ways to run Woodbin
@@ -58,9 +60,20 @@ For one project, run `wb skills install --project` from its root. Both agents re
 | Command | What you get |
 | --- | --- |
 | `wb` | Pick worktrees and branches in the current repo. |
+| `wb scan` | Read the decisions for each worktree and branch. |
 | `wb ~/projects` | Review several repos at once. |
 | `wb analyze` | List the ten largest measured worktrees. |
-| `wb undo` | Restore a previous selection. |
+| `wb undo` | Restore moved folders, backed-up branches or archived registrations. |
+
+### Which files did Git ignore?
+
+You can get a clean `git status` and still have a local file you need. The picker shows a warning before a move. To see the filenames, run this command from the worktree root.
+
+```sh
+git ls-files --others --ignored --exclude-standard
+```
+
+In the [demo](docs/DEMO.md#2-check-the-decisions), you’ll see `cache/note.txt`. Even one ignored file in a build or cache folder blocks permanent deletion.
 
 ### Clean up worktrees
 
@@ -88,7 +101,6 @@ To select across tabs, clear the filter and press `Shift+A`. Review all changes 
 
 | Command | Purpose |
 | --- | --- |
-| `wb scan` | Read the decisions without opening the picker. |
 | `wb --quick` | List worktrees and branches without safety checks. |
 | `wb --sizes` | Wait for folder sizes before opening the picker. |
 | `wb --base origin/main` | Choose a local ref for the merge check. |

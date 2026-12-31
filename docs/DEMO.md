@@ -1,6 +1,6 @@
 # Move a worktree and get its ignored file back
 
-[Watch the 16-second recording](media/woodbin.mp4) · [Animated preview](media/woodbin.gif) · [Recovery guide](RECOVERY.md)
+[Watch the 16-second demo](https://woodbin-site.vercel.app/) · [MP4](media/woodbin.mp4) · [Animated preview](media/woodbin.gif) · [Recovery guide](RECOVERY.md)
 
 The demo moves `landing` and leaves `search` with its unfinished edit. A Git lock protects `sync`. After undo, the demo prints the contents of an ignored file from `landing`.
 
@@ -27,6 +27,22 @@ printf 'Ship the landing page on Friday.\n' > "$demo/landing/cache/note.txt"
 
 ## 2. Check the decisions
 
+Compare these three commands on the same checkout.
+
+```sh
+git -C "$demo/landing" status --short
+git -C "$demo/landing" status --porcelain --ignored=matching
+git -C "$demo/landing" ls-files --others --ignored --exclude-standard
+```
+
+| Command | Output |
+| --- | --- |
+| `status --short` | No output |
+| `status --porcelain --ignored=matching` | `!! cache/` |
+| `ls-files --others --ignored --exclude-standard` | `cache/note.txt` |
+
+Now check all four worktrees at once. In Woodbin you’ll see a warning for ignored files. Use Git above for individual names.
+
 ```sh
 wb scan "$demo/notes"
 ```
@@ -34,7 +50,7 @@ wb scan "$demo/notes"
 | Checkout | Expected decision | Reason |
 | --- | --- | --- |
 | notes | Keep | Primary checkout |
-| landing | Move | The tip matches `main`. One file is ignored. Purge stays blocked. |
+| landing | Move | The tip matches `main`. The ignored note blocks Delete and purge. |
 | search | Move | One tracked edit. Leave this row unchecked. |
 | sync | Keep | Git lock |
 

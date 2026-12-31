@@ -9,13 +9,17 @@
 - [x] Recheck the selection after confirmation. Choose a run from history and review it before undo.
 - [x] Install both agent skills with `wb skills install`.
 
+## Preview feedback
+
+Two readers [asked about ignored files](https://www.reddit.com/r/CLI/comments/1yxfnr4/). Try a way to inspect filenames on demand without slowing the initial scan. Test a large dependency folder and a single note inside `cache/`. Keep the current deletion rule for both.
+
 ## Before 1.0
 
 1. Repeat the [performance checks](BENCHMARKS.md) on a quiet reference machine. Run the 5,000-entry workload on a dedicated runner.
 2. Complete a 30-minute soak on the exact release build for macOS and Linux. Run the crash and branch recovery exercises on both.
 3. Test GitHub checks against a dedicated live repository. Include forks and renamed branches. Verify stale tracking refs and rate limits.
 4. Test additional Git versions and concurrent edits by other tools. Record any case that needs manual recovery.
-5. Verify release attestations. Test installation from a public tag with Homebrew.
+5. Repeat the [0.2.3 checks](https://github.com/mattenarle10/woodbin/releases/tag/v0.2.3) for each candidate. Verify release attestations and test the Homebrew install from the public tag.
 
 ## Design references
 

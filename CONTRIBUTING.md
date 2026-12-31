@@ -15,6 +15,8 @@ Changes to cleanup rules need a refusal test and a recovery test. Keep the two s
 
 ## Extended QA
 
+Follow the [ignored file example](docs/DEMO.md#1-make-a-disposable-project) when changing the scanner. Confirm that Git lists `cache/note.txt`, the scan reports `ignored: true` for `landing`, and the picker lets you move that checkout but blocks Delete.
+
 Run the recovery test in a disposable fixture with `cargo test --release --locked --lib -- --ignored`. It exercises 248 merged branches and five individually reviewed tips. It expires the fixture reflogs and runs garbage collection before recovery. Use `PROPTEST_CASES=2048 cargo test --locked --release` for more parser and path cases.
 
 For a local Linux check with Docker, build the image with an empty context. The container needs only the snapshot below. Its test run has no network access.
@@ -41,7 +43,7 @@ Woodbin caps output from each child process at 64 MiB. It waits up to 15 seconds
 1. Linux and Intel macOS run formatting, Clippy, all Rust tests, a terminal session, and a mixed scan. Each runner tests the two commands from its native archive. The Mac runner also builds for Apple Silicon and checks both binaries with `lipo`.
 2. On `main` and version tags, the dependency audit must pass before packaging can finish. Pull requests can run tests without release permissions.
 3. The candidate job checks the archive names, SHA-256 digests, executable permissions, and source files. GitHub records [build provenance](https://github.com/actions/attest). The combined artifact is named `woodbin-COMMIT_SHA`.
-4. Only a pushed tag matching the Cargo version, such as `v0.2.2`, can create a draft release. Review the artifacts before publishing. A normal push to `main` creates no tag or release.
+4. Only a pushed tag matching the Cargo version, such as `v0.2.3`, can create a draft release. Review the artifacts before publishing. A normal push to `main` creates no tag or release.
 
 ### Verify a candidate
 
