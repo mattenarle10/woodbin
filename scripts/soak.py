@@ -26,7 +26,7 @@ if not 0 < args.seconds or not 1 <= args.count <= 1000 or args.interval < 0:
 def scan(quick):
     cmd = [binary, "scan", "--json", "--quick" if quick else "--sizes", root]
     out = subprocess.run(cmd, env=env, cwd=base, timeout=120, capture_output=True, check=True)
-    verify(json.loads(out.stdout), expected, quick)
+    return json.loads(out.stdout)
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -35,12 +35,21 @@ with tempfile.TemporaryDirectory() as directory:
     root, expected = fixture(base, args.count, args.repos, mixed=True, files=32)
     env = isolated(base)
     start = time.monotonic()
-    waves = 0
+    waves = rechecks = 0
     print(json.dumps(vars(args)), flush=True)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         while time.monotonic() - start < args.seconds:
             tick = time.monotonic()
-            list(pool.map(scan, [(i + waves) % 2 == 1 for i in range(args.workers)]))
+            modes = [(i + waves) % 2 == 1 for i in range(args.workers)]
+            reports = list(pool.map(scan, modes))
+            busy = set()
+            for report, quick in zip(reports, modes):
+                busy.update(verify(report, expected, quick, concurrent=args.workers > 1))
+            if busy:
+                rechecks += 1
+                print(json.dumps({"wave": waves + 1, "recheck": sorted(
+                    str(Path(name).relative_to(root)) for name in busy)}), flush=True)
+                verify(scan(False), expected)
             waves += 1
             if waves == 1 or waves % 10 == 0:
                 print(json.dumps({"elapsed_s": round(time.monotonic() - start, 2),
@@ -50,5 +59,5 @@ with tempfile.TemporaryDirectory() as directory:
                                                           (1048576 if sys.platform == "darwin" else 1024), 2)}), flush=True)
             time.sleep(max(0, min(args.interval - (time.monotonic() - tick), start + args.seconds - time.monotonic())))
     assert not (base / "state").exists()
-    print(json.dumps({"passed": True, "scans": waves * args.workers,
+    print(json.dumps({"passed": True, "scans": waves * args.workers, "rechecks": rechecks,
                       "seconds": round(time.monotonic() - start, 2)}), flush=True)

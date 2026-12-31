@@ -75,6 +75,8 @@ python3 -B scripts/soak.py --seconds 1800
 
 Use a dedicated runner for `extreme`. The soak copies the binary once and alternates quick and full scans across four workers. It checks that the test creates no recovery directory. Run it separately from reference timings to limit CPU contention.
 
+A full scan can catch another worker running `git status` inside a checkout. If that changes an expected Move to Keep with the reason `active working directory`, we log the affected paths. Once all workers finish that round, we scan the whole fixture again with one process. Every decision must match the original expectations on that scan. The final report counts these extra scans under `rechecks`.
+
 ## Historical 0.1 sample
 
 On an Apple Silicon Mac with Git 2.54.0, Woodbin took 241 ms to inventory 1,000 registrations. A full scan with sizes took 3.91 seconds. We tested one synthetic workload.

@@ -100,7 +100,7 @@ def fixture(base, count, repositories, mixed=False, files=0):
     return root, (expected, branches, ignored)
 
 
-def verify(report, answers, quick=False):
+def verify(report, answers, quick=False, *, concurrent=False):
     expected, branches, ignored = answers
     if report["errors"] or report["schema_version"] != 1:
         raise RuntimeError(report["errors"][:2])
@@ -112,6 +112,14 @@ def verify(report, answers, quick=False):
     actions = {(x["repo"], x["name"]): x["action"] for x in refs}
     if len(refs) != len(branches) or actions.keys() != branches.keys():
         raise AssertionError("missing or duplicated branches")
+    # lsof can catch another worker running git status in the checkout.
+    # Only the concurrent soak may defer these rows to a strict solo scan.
+    busy = set()
+    if concurrent and not quick:
+        busy = {x["name"] for x in trees
+                if x["kind"] == "worktree" and expected[x["name"]] == "move"
+                and x["action"] == "keep" and x["reason"] == "active working directory"}
+        expected = expected | dict.fromkeys(busy, "keep")
     if quick:
         if any(row["action"] not in ("inventory", "keep") for row in report["items"]):
             raise AssertionError("quick scan offered an action")
@@ -121,6 +129,7 @@ def verify(report, answers, quick=False):
     elif actions != branches:
         raise AssertionError("unexpected branch decision")
     elif {x["name"] for x in trees if x["ignored"]} != ignored or any(
-        "purge blocked" not in x["reason"] for x in trees if x["ignored"]
+        "purge blocked" not in x["reason"] for x in trees if x["ignored"] and x["name"] not in busy
     ):
         raise AssertionError("wrong ignored-file warning")
+    return busy

@@ -40,6 +40,7 @@ jobs:
           cmp .agents/skills/woodbin/SKILL.md "$GITHUB_WORKSPACE/.agents/skills/woodbin/SKILL.md"
           cmp .claude/skills/woodbin/SKILL.md "$GITHUB_WORKSPACE/.claude/skills/woodbin/SKILL.md"
       - run: python3 scripts/test-terminal.py
+      - run: python3 -B scripts/test-workload.py
       - run: python3 scripts/bench.py --profile smoke --runs 1 --full
       - name: Test both commands from the native archive
         shell: bash
