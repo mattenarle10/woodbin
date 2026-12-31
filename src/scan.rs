@@ -301,6 +301,49 @@ pub(crate) fn sizes(p: &Path) -> Result<u64> {
     Ok(total)
 }
 
+// Only the picker requests names. Keep them out of scan reports and recovery journals.
+pub(crate) fn ignored_preview(item: &Item) -> Result<Vec<String>> {
+    let p = Path::new(&item.name);
+    ensure!(
+        item.kind == Kind::Worktree
+            && item.ignored
+            && Some(identity(p)?) == item.identity
+            && Some(&git_dir(p)?) == item.admin.as_ref(),
+        "worktree changed"
+    );
+    let out = crate::child::capture(
+        command(p).args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+        ]),
+        5,
+    )?;
+    ensure!(out.status.success(), "could not list ignored files");
+    Ok(preview_names(&out.stdout))
+}
+
+fn preview_names(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .take(101)
+        .map(|name| match std::str::from_utf8(name) {
+            Ok(s) => s.escape_debug().to_string(),
+            Err(_) => name.escape_ascii().to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn preview_limits_long_lists_and_escapes_invalid_bytes() {
+    let names = preview_names(&b"raw\xff\0".repeat(10_000));
+    assert_eq!(names.len(), 101);
+    assert_eq!(names[0], r"raw\xff");
+}
+
 pub fn status(p: &Path) -> Result<(bool, Option<Edits>)> {
     let result = bytes(
         p,

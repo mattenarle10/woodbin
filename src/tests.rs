@@ -61,6 +61,45 @@ impl Fixture {
     }
 }
 #[test]
+fn preview_escapes_names_and_refuses_a_replaced_directory() {
+    let f = Fixture::new();
+    let p = f.tree("linked");
+    let cache = p.join("cache");
+    fs::create_dir(&cache).unwrap();
+    for name in ["note.txt", "line\n\x1b[2J"] {
+        fs::write(cache.join(name), "private").unwrap();
+    }
+    let row = f.get(&p);
+    let names = ignored_preview(&row).unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"cache/note.txt".into()));
+    assert!(names.iter().all(|name| !name.chars().any(char::is_control)));
+    assert!(!serde_json::to_string(&row).unwrap().contains("note.txt"));
+    fs::rename(&p, f.root.join("original")).unwrap();
+    fs::create_dir(&p).unwrap();
+    assert!(ignored_preview(&row).is_err());
+}
+
+#[test]
+fn squash_with_matching_files_does_not_allow_deletion() {
+    let f = Fixture::new();
+    let p = f.tree("notes");
+    fs::write(p.join("file"), "new").unwrap();
+    git(&p, &["commit", "-am", "note"]).unwrap();
+    git(
+        &f.repo,
+        &["merge", "--squash", &resolve(&p, "HEAD").unwrap()],
+    )
+    .unwrap();
+    git(&f.repo, &["commit", "-m", "squash"]).unwrap();
+    let row = f.get(&p);
+    git(&p, &["diff", "--exit-code", "main", "HEAD"]).unwrap();
+    assert_eq!(row.action, Action::Keep);
+    assert_eq!(row.reason, "tip outside base");
+    assert!(!row.deletable_tree());
+}
+
+#[test]
 fn ignored_files_survive_and_block_purge() {
     let f = Fixture::new();
     let p = f.tree("has spaces");

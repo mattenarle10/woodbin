@@ -168,7 +168,14 @@ with tempfile.TemporaryDirectory() as temp:
     git("worktree", "add", "-q", "--detach", str(ignored))
     (repo / ".git/info/exclude").write_text("cache-file\n")
     (ignored / "cache-file").write_text("keep")
-    terminal([], [(b"Base main", b"a"), (b"4 selected", b"D"),
+    # Inspect only the focused checkout. Going back must preserve the filter and selection.
+    terminal([], [(b"Space", b"/ignored\r "), (b"i Files", b"i"), (b"cache-file", b"\x1b"),
+                  (b"1 selected", b"d"), (b"Move only.", b"q")], size=(12, 60))
+    terminal([], [(b"Space", b"/ignored\r"), (b"i Files", b"\x1b[<0;5;30M"),
+                  (b"cache-file", b"i"), (b"i Files", b"q")])
+    assert (ignored / "cache-file").read_text() == "keep"
+    print("PASS: ignored files, keyboard and mouse, selection preserved")
+    terminal([], [(b"Base main", b"a"), (b"D Delete 2", b"D"),
                   (b"Delete 2 worktrees", b"\r"), (b"M Move", b"q")])
     assert first.exists() and second.exists()
     terminal([], [(b"Space", b"/linked\ra"), (b"1 selected", b"d"),
@@ -182,4 +189,13 @@ with tempfile.TemporaryDirectory() as temp:
     git("show-ref", "--verify", "--quiet", "refs/heads/keep-this-branch")
     runs = json.loads(subprocess.check_output([wb, "history", "--json"], cwd=repo, env=env))
     assert any([e["state"] for e in r["entries"]] == ["Purged", "Purged"] for r in runs)
+    # A long dependency list must say when the preview stops. The count stays at zero.
+    deps = ignored / "node_modules"
+    deps.mkdir()
+    (repo / ".git/info/exclude").write_text("cache-file\nnode_modules/\n")
+    for n in range(125):
+        (deps / f"pkg-{n:04}").touch()
+    terminal([], [(b"Space", b"/ignored\r i"), (b"first 100", b"\x1b[6~"),
+                  (b"pkg-0017", b"\x1b"), (b"D Delete 0", b"q")], size=(14, 72))
+    assert (deps / "pkg-0124").exists()
     print("PASS: permanent deletion, cancel, retained branches and move-only rows")

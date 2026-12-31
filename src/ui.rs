@@ -333,6 +333,57 @@ fn commit_ages(items: &[Item]) -> HashMap<String, String> {
     ages
 }
 
+fn inspect_ignored(term: &mut ratatui::DefaultTerminal, item: &Item) -> Result<()> {
+    term.draw(|f| f.render_widget(Line::from("Listing ignored files…"), content(f.area())))?;
+    let files = crate::scan::ignored_preview(item);
+    let (title, files) = match &files {
+        Ok(files) if files.is_empty() => ("No ignored files now. Rescan.", &[][..]),
+        Ok(files) if files.len() > 100 => ("Ignored files · first 100", &files[..100]),
+        Ok(files) => ("Ignored files · Delete blocked", files.as_slice()),
+        Err(_) => ("Could not list files. Rescan.", &[][..]),
+    };
+    let mut offset = 0usize;
+    loop {
+        let mut page = 1;
+        term.draw(|f| {
+            let [heading, path, list, keys] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .areas(content(f.area()));
+            page = usize::from(list.height).max(1);
+            offset = offset.min(files.len().saturating_sub(page));
+            f.render_widget(Line::from(title).fg(Color::Yellow).bold(), heading);
+            f.render_widget(
+                Line::from(fit(&item.name, path.width)).fg(Color::Gray),
+                path,
+            );
+            let rows = files
+                .iter()
+                .skip(offset)
+                .take(page)
+                .map(|file| fit(file, list.width));
+            f.render_widget(List::new(rows), list);
+            let help = if files.len() > page {
+                "Esc back   ↑↓ scroll"
+            } else {
+                "Esc back"
+            };
+            f.render_widget(Line::from(help).fg(ACCENT), keys);
+        })?;
+        match key(input()?) {
+            Some(KeyCode::Esc | KeyCode::Char('i' | 'q' | '\x03')) => return Ok(()),
+            Some(KeyCode::Up | KeyCode::Char('k')) => offset = offset.saturating_sub(1),
+            Some(KeyCode::Down | KeyCode::Char('j')) => offset += 1,
+            Some(KeyCode::PageUp) => offset = offset.saturating_sub(page),
+            Some(KeyCode::PageDown) => offset += page,
+            _ => (),
+        }
+    }
+}
+
 fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Choice> {
     let ages = commit_ages(items);
     // Large ignored folders can take seconds. Let people use the picker while sizes arrive.
@@ -408,6 +459,12 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
             && selected
                 .iter()
                 .all(|&idx| items[idx].kind == Kind::Worktree);
+        let can_delete = selected
+            .iter()
+            .filter(|&&idx| items[idx].deletable_tree())
+            .count();
+        let ignored = visible.get(pos).filter(|(_, item)| item.ignored);
+        let mut inspect_button = Rect::default();
         let selected_size = selected
             .iter()
             .filter(|&&idx| items[idx].kind == Kind::Worktree)
@@ -656,10 +713,12 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
                 let warning = if !note.is_empty() {
                     note.as_str()
                 } else if i.reason == "tip outside base" || i.action == Action::Unmerged {
-                    if narrow {
-                        "Commit missing from base"
+                    if detail.width < 46 {
+                        "Tip absent · squash merge?"
+                    } else if narrow {
+                        "Tip outside base. Was this a squash merge?"
                     } else {
-                        "Commit missing from base. A squash merge can change its ID."
+                        "Base lacks this commit. A squash merge can keep the same files."
                     }
                 } else if i.pr_only && i.action == Action::Move && i.edits.is_none() && !i.ignored {
                     if narrow {
@@ -727,8 +786,9 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
             }
             let mut keys = footer;
             if !filter && !selected.is_empty() {
+                let move_label = format!(" M Move {} ", selected.len());
                 let (label, color) = if trees_only {
-                    (" M Move ", ACCENT)
+                    (move_label.as_str(), ACCENT)
                 } else if deletes == selected.len() {
                     (" Enter  Delete ", Color::LightRed)
                 } else {
@@ -742,14 +802,15 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
                 );
                 let mut end = button.right();
                 if trees_only {
-                    delete_button = Rect::new(end + 1, button.y, 10, 1);
+                    let label = format!(" D Delete {can_delete} ");
+                    delete_button = Rect::new(end + 1, button.y, label.len() as u16, 1);
                     end = delete_button.right();
                     f.render_widget(
-                        Line::from(" D Delete ")
-                            .fg(if selected.iter().any(|&idx| items[idx].deletable_tree()) {
+                        Line::from(label)
+                            .fg(if can_delete > 0 {
                                 Color::LightRed
                             } else {
-                                Color::DarkGray
+                                Color::Gray
                             })
                             .bold(),
                         delete_button,
@@ -761,12 +822,27 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
                     Rect::new(end + 2, footer.y, footer.right().saturating_sub(end + 2), 1)
                 };
             }
+            if ignored.is_some() && !filter {
+                let label = " i Files ";
+                let width = label.len() as u16;
+                inspect_button = Rect::new(keys.x, keys.y, width, 1);
+                f.render_widget(
+                    Line::from(label).bg(Color::Yellow).fg(Color::Black).bold(),
+                    inspect_button,
+                );
+                keys.x += width + 1;
+                keys.width = keys.width.saturating_sub(width + 1);
+            }
             let help = if filter && narrow {
                 "Filter  Enter done  Esc clear"
             } else if filter {
                 "Type to filter   Enter done   Esc clear"
+            } else if ignored.is_some() && narrow && selected.is_empty() {
+                "Space select  a all\nTab  / find  q quit"
+            } else if ignored.is_some() && keys.width < 41 {
+                "x clear  q quit"
             } else if narrow && !selected.is_empty() {
-                "a all  x clear  Tab  q quit"
+                "x clear  Tab switch  q quit"
             } else if narrow {
                 "Space select  a all  A tabs\nTab  / find  h undo  q quit"
             } else if available == 0 && selected.is_empty() {
@@ -791,9 +867,11 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
             bulk(&mut selected, *key, &matched, items, all_here, &mut note);
             continue;
         }
+        let clicked_inspect = matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && inspect_button.contains(Position::new(m.column,m.row)));
         let clicked_review = matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && review_button.contains(Position::new(m.column,m.row)));
         let clicked_delete = matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && delete_button.contains(Position::new(m.column,m.row)));
-        if !clicked_review
+        if !clicked_inspect
+            && !clicked_review
             && !clicked_delete
             && let Event::Mouse(m) = event
         {
@@ -820,7 +898,9 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
                 continue;
             }
         }
-        let Some(code) = (if clicked_delete {
+        let Some(code) = (if clicked_inspect {
+            Some(KeyCode::Char('i'))
+        } else if clicked_delete {
             Some(KeyCode::Char('d'))
         } else if clicked_review {
             Some(KeyCode::Enter)
@@ -867,6 +947,11 @@ fn select(term: &mut ratatui::DefaultTerminal, items: &mut [Item]) -> Result<Cho
             KeyCode::Char('A') if !query.is_empty() => note = "Clear the filter first.".into(),
             KeyCode::Char(key @ ('a' | 'A' | 'x')) => {
                 bulk(&mut selected, key, &matched, items, all_here, &mut note)
+            }
+            KeyCode::Char('i') => {
+                if let Some((_, item)) = ignored {
+                    inspect_ignored(term, item)?;
+                }
             }
             KeyCode::Char('h') => {
                 if let Some(run) = history(term)? {
