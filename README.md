@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/mattenarle10/woodbin/actions/workflows/ci.yml"><img src="https://github.com/mattenarle10/woodbin/actions/workflows/ci.yml/badge.svg" alt="Test and package"></a>
-  <img src="https://img.shields.io/badge/preview-0.2.3-207a65" alt="Preview 0.2.3">
+  <img src="https://img.shields.io/badge/preview-0.2.4-207a65" alt="Preview 0.2.4">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3978bf" alt="MIT license"></a>
 </p>
 
@@ -67,7 +67,11 @@ For one project, run `wb skills install --project` from its root. Both agents re
 
 ### Which files did Git ignore?
 
-You can get a clean `git status` and still have a local file you need. The picker shows a warning before a move. To see the filenames, run this command from the worktree root.
+A clean `git status` can hide a file you need.
+
+Highlight a worktree with ignored files. Press `i` or click **Files** to see up to 100 names. Press `Esc` to return to your selection. Woodbin asks Git for the names only when you open the list.
+
+For the full list, or on v0.2.3, run this command from the worktree root.
 
 ```sh
 git ls-files --others --ignored --exclude-standard
@@ -84,9 +88,9 @@ In the [demo](docs/DEMO.md#2-check-the-decisions), you’ll see `cache/note.txt`
 
 **Move** keeps your edits and ignored files in a nearby `.woodbin` folder. The files take up the same space. Run `wb undo` to move them back.
 
-**Delete** permanently removes the selected folders and keeps their branches. Check the review for skipped worktrees. Edits, ignored files and commits outside the base branch block deletion.
+**Delete** permanently removes the selected folders and keeps their branches. **Move 4** and **Delete 2** mean you can move all four folders or delete just two. Review the paths before you confirm. Edits, ignored files and commits outside the base branch block deletion.
 
-**Age** shows when someone made the latest commit. Woodbin checks whether the base branch contains that commit, regardless of the branch name or age. A squash merge can change the commit ID. With `wb --github`, a matching merged PR can qualify a worktree for a move.
+**Age** shows when someone made the latest commit. Woodbin checks whether the base branch contains that commit, regardless of the branch name or age. After a squash merge, the files can match even if the original commit never reached the base. In that case the picker says **Not in base**. With `wb --github`, a matching merged PR can qualify a worktree for a move.
 
 ### Branches and missing folders
 

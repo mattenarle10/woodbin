@@ -41,7 +41,7 @@ git -C "$demo/landing" ls-files --others --ignored --exclude-standard
 | `status --porcelain --ignored=matching` | `!! cache/` |
 | `ls-files --others --ignored --exclude-standard` | `cache/note.txt` |
 
-Now check all four worktrees at once. In Woodbin you’ll see a warning for ignored files. Use Git above for individual names.
+Now check all four worktrees at once. The scan warns you about ignored files. The Git commands above show their names.
 
 ```sh
 wb scan "$demo/notes"
@@ -61,6 +61,8 @@ If the result differs, read the reason before you continue. A shell with its wor
 ```sh
 wb "$demo/notes"
 ```
+
+Highlight `landing` and press `i`. Look for `cache/note.txt` and press `Esc` to return. Skip this check on v0.2.3.
 
 1. Click `landing` or highlight it and press `Space`.
 2. Press `M`. Check that the only selected path ends in `/landing` inside the demo directory.

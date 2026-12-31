@@ -1,6 +1,6 @@
 {
   "name": "woodbin",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Review Git worktrees and clean up local branches",
   "license": "MIT",
   "repository": "github:mattenarle10/woodbin",

@@ -11,7 +11,7 @@
 
 ## Preview feedback
 
-Two readers [asked about ignored files](https://www.reddit.com/r/CLI/comments/1yxfnr4/). Try a way to inspect filenames on demand without slowing the initial scan. Test a large dependency folder and a single note inside `cache/`. Keep the current deletion rule for both.
+Two readers [asked about ignored files](https://www.reddit.com/r/CLI/comments/1yxfnr4/). Version 0.2.4 lists up to 100 names on demand. We tested a note in `cache/` and 10,000 ignored files in `node_modules/`. Ask testers whether the first 100 names are enough. Ignored files still block permanent deletion.
 
 ## Before 1.0
 

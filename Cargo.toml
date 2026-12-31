@@ -1,6 +1,6 @@
 [package]
 name = "woodbin"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 description = "Move Git worktrees, delete local branches and undo changes"
 license = "MIT"
