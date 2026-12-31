@@ -5,12 +5,12 @@ host=$(rustc -vV | awk '/^host:/ {print $2}')
 bin=target/release
 if [[ $# == 0 ]]; then
     cargo build --release --locked
-elif [[ $# == 1 && $1 == aarch64-apple-darwin ]]; then
+elif [[ $# == 1 && ( $1 == aarch64-apple-darwin || $1 == x86_64-apple-darwin ) ]]; then
     host=$1
     bin="target/$host/release"
     cargo build --release --locked --target "$host"
 else
-    echo "Usage: bash scripts/package.sh [aarch64-apple-darwin]" >&2
+    echo "Usage: bash scripts/package.sh [aarch64-apple-darwin|x86_64-apple-darwin]" >&2
     exit 2
 fi
 archive="woodbin-$version-$host.tar.gz"

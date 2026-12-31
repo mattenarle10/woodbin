@@ -11,7 +11,7 @@ jobs:
         include:
           - os: ubuntu-latest
             assets: target/dist/*.tar.gz*
-          - os: macos-26-intel
+          - os: ${{ github.ref_type == 'tag' && 'macos-26-intel' || 'macos-26' }}
             assets: target/dist/*-apple-darwin.tar.gz*
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -20,6 +20,11 @@ jobs:
         with:
           persist-credentials: false
       - run: git --version && lsof -v && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cmp .agents/skills/woodbin/SKILL.md .claude/skills/woodbin/SKILL.md
@@ -44,13 +49,18 @@ jobs:
           tar -xzf target/dist/*-"$host".tar.gz -C target/unpacked
           target/unpacked/wb scan --quick .
           target/unpacked/woodbin --version
-      - name: Cross-compile for Apple Silicon
+      - name: Build and verify the other Mac architecture
         if: runner.os == 'macOS'
         run: |
-          rustup target add aarch64-apple-darwin
-          bash scripts/package.sh aarch64-apple-darwin
-          lipo target/aarch64-apple-darwin/release/wb -verify_arch arm64
-          lipo target/aarch64-apple-darwin/release/woodbin -verify_arch arm64
+          case "$(uname -m)" in
+            arm64) target=x86_64-apple-darwin; arch=x86_64 ;;
+            x86_64) target=aarch64-apple-darwin; arch=arm64 ;;
+            *) exit 1 ;;
+          esac
+          rustup target add "$target"
+          bash scripts/package.sh "$target"
+          lipo "target/$target/release/wb" -verify_arch "$arch"
+          lipo "target/$target/release/woodbin" -verify_arch "$arch"
       - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         with:

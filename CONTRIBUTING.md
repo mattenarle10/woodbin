@@ -44,10 +44,12 @@ Docs changes get one Linux check for whitespace, required files, and matching sk
 
 All other changes, version tags, and manual runs get the full build.
 
-1. Linux and Intel macOS run formatting, Clippy, all Rust tests, a terminal session, and a mixed scan. Each runner tests the two commands from its native archive. The Mac runner also builds for Apple Silicon and checks both binaries with `lipo`.
+1. Linux and macOS run formatting, Clippy, all Rust tests, a terminal session, and a mixed scan. Each runner tests both commands from its native archive. Mac builds run on Apple Silicon and cross-compile for Intel. Version tags reverse those roles. The Mac runner checks both cross-compiled binaries with `lipo`.
 2. Full builds on `main` and version tags require a dependency audit. Pull requests use read-only permissions.
 3. The candidate job checks the archive names, SHA-256 digests, executable permissions, and source files. GitHub records [build provenance](https://github.com/actions/attest). The combined artifact is named `woodbin-COMMIT_SHA`.
 4. Only a pushed tag matching the Cargo version, such as `v0.2.3`, can create a draft release. Review the artifacts before publishing. A normal push to `main` creates no tag or release.
+
+Only `main` saves compiled dependencies. Pull requests can reuse them. Version tags always build from scratch.
 
 ### Verify a candidate
 
