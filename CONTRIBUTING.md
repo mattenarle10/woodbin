@@ -38,10 +38,14 @@ Woodbin caps output from each child process at 64 MiB. It waits up to 15 seconds
 
 ## Build pipeline
 
-[GitHub Actions](https://github.com/mattenarle10/woodbin/actions/workflows/ci.yml) runs the platform checks on pushes and pull requests. To repeat them, choose **Run workflow** on `main`.
+[GitHub Actions](https://github.com/mattenarle10/woodbin/actions/workflows/ci.yml) checks pull requests and pushes to `main`. Open a pull request to test a feature branch.
+
+Docs changes get one Linux check for whitespace, required files, and matching skills. This covers Markdown at the repo root or under `docs/`, the demo GIF and MP4, and both `SKILL.md` files. To include new skill text in a binary, choose **Run workflow** on `main`.
+
+All other changes, version tags, and manual runs get the full build.
 
 1. Linux and Intel macOS run formatting, Clippy, all Rust tests, a terminal session, and a mixed scan. Each runner tests the two commands from its native archive. The Mac runner also builds for Apple Silicon and checks both binaries with `lipo`.
-2. On `main` and version tags, the dependency audit must pass before packaging can finish. Pull requests can run tests without release permissions.
+2. Full builds on `main` and version tags require a dependency audit. Pull requests use read-only permissions.
 3. The candidate job checks the archive names, SHA-256 digests, executable permissions, and source files. GitHub records [build provenance](https://github.com/actions/attest). The combined artifact is named `woodbin-COMMIT_SHA`.
 4. Only a pushed tag matching the Cargo version, such as `v0.2.3`, can create a draft release. Review the artifacts before publishing. A normal push to `main` creates no tag or release.
 
