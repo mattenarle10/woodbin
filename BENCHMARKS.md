@@ -4,6 +4,8 @@
 
 The reference test times a new CLI process for each sample. It rotates the command order and checks inventory counts and Woodbin decisions before timing. Git lists registrations in one known repo. Woodbin discovers the repo, checks linked paths and lists branches. The full scan also checks Git state and estimates logical file sizes.
 
+The full scan checks for ignored files. These timings exclude listing every ignored filename with [the separate Git command](README.md#which-files-did-git-ignore).
+
 ### Final local measurements
 
 On Apple Silicon with Git 2.54.0, all targets passed across 30 samples per command. We ran this test after other QA workloads finished. Each timing cell gives the median and p95 in milliseconds. The first preview at 100 registrations took 33 ms at the median.

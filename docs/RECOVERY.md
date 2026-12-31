@@ -15,6 +15,12 @@ If you already have the ID, use `wb undo RUN_ID` and type the full confirmation.
 
 **Never purge a checkout you still need.** Undo cannot bring its files back after a successful purge. Ignored files block purge. If you moved a checkout with edits, Woodbin blocks purge for that run even if you later clean the checkout. Restore it first. Moved files still take up disk space.
 
+## Why does purge say `ignored files remain`?
+
+1. Run `wb history` and find the stored path for that move.
+2. Run `git -C "/path/to/stored/worktree" ls-files --others --ignored --exclude-standard` with that path. Keep the output private.
+3. If you need a file or are unsure, use `wb undo` to restore the checkout. Even a build folder can contain a local note.
+
 ## If cleanup stops halfway
 
 1. Stop builds and other cleanup sessions. Leave every copy in place.
