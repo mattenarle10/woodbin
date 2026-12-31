@@ -1,6 +1,8 @@
 name: Test and package
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -12,11 +14,43 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      docs: ${{ steps.changes.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        name: Check documentation and select build
+        if: github.event_name != 'workflow_dispatch' && github.ref_type != 'tag'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # An unknown base or any other path keeps the full build.
+          if git diff --quiet "$BASE" HEAD -- . ':(exclude,glob)*.md' \
+            ':(exclude,glob)docs/**/*.md' ':(exclude)docs/media/woodbin.gif' \
+            ':(exclude)docs/media/woodbin.mp4' ':(exclude).agents/skills/woodbin/SKILL.md' \
+            ':(exclude).claude/skills/woodbin/SKILL.md'; then
+            git diff --check "$BASE" HEAD
+            test -s .agents/skills/woodbin/SKILL.md
+            cmp .agents/skills/woodbin/SKILL.md .claude/skills/woodbin/SKILL.md
+            for file in README.md BENCHMARKS.md CONTRIBUTING.md ROADMAP.md docs/{DEMO,RECOVERY}.md docs/media/woodbin.{gif,mp4}; do
+              test -s "$file" || { echo "Missing or empty: $file"; exit 1; }
+            done
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+          fi
+
   check:
+    needs: scope
+    if: needs.scope.outputs.docs != 'true'
     uses: ./.github/workflows/package.yml
 
   audit:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: scope
+    if: needs.scope.outputs.docs != 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     uses: ./.github/workflows/audit.yml
 
   candidate:
